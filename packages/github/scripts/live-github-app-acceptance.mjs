@@ -27,6 +27,12 @@ if (!Number.isSafeInteger(installationId) || installationId < 1) throw new Error
 if (!publisherLogin || !/^[A-Za-z0-9-]{1,39}(?:\[bot\])?$/i.test(publisherLogin)) {
   throw new Error("FORGEIQ_LIVE_GITHUB_PUBLISHER_LOGIN must be the App bot login.");
 }
+if (!webhookUrl) throw new Error("FORGEIQ_LIVE_GITHUB_WEBHOOK_URL is required for live webhook and duplicate-delivery acceptance.");
+const webhookEndpoint = new URL(webhookUrl);
+if (webhookEndpoint.protocol !== "https:" || webhookEndpoint.username || webhookEndpoint.password
+  || webhookEndpoint.search || webhookEndpoint.hash) {
+  throw new Error("FORGEIQ_LIVE_GITHUB_WEBHOOK_URL must be an HTTPS URL without credentials, a query string or a fragment.");
+}
 
 const secretManager = new EnvironmentSecretManager();
 const appId = await secretManager.getSecret(GITHUB_APP_SECRET_NAMES.appId);
@@ -39,6 +45,17 @@ const token = await createGitHubInstallationToken({
   privateKey,
   installationId
 });
+const requiredPermissions = [
+  ["pull_requests", "write"],
+  ["contents", "read"],
+  ["metadata", "read"]
+];
+for (const [permission, requiredAccess] of requiredPermissions) {
+  const actualAccess = token.permissions[permission];
+  if (actualAccess !== requiredAccess) {
+    throw new Error(`Live App installation permission ${permission}:${requiredAccess} is required; received ${actualAccess ?? "none"}.`);
+  }
+}
 
 const snapshot = await fetchGitHubPullRequest({
   owner,
@@ -70,56 +87,53 @@ function findFirstAddedLine(file) {
 const target = snapshot.files.map(findFirstAddedLine).find((entry) => entry !== null);
 if (!target) throw new Error("Disposable pull request must change at least one added diff line.");
 
-if (webhookUrl) {
-  const deliveryId = process.env.FORGEIQ_LIVE_GITHUB_DELIVERY_ID?.trim()
-    ?? `forgeiq-live-${Date.now()}-${process.pid}`;
-  if (!/^[A-Za-z0-9-]{1,128}$/.test(deliveryId)) throw new Error("Live delivery ID is invalid.");
-  const payload = JSON.stringify({
-    action: "opened",
-    installation: { id: installationId },
-    repository: {
-      owner: { login: snapshot.repository.owner },
-      name: snapshot.repository.name,
-      full_name: snapshot.repository.fullName,
-      html_url: snapshot.repository.htmlUrl
-    },
-    pull_request: {
-      number: snapshot.pullRequest.number,
-      number: snapshot.pullRequest.number,
-      title: snapshot.pullRequest.title,
-      html_url: snapshot.pullRequest.htmlUrl,
-      base: { sha: snapshot.pullRequest.base.sha },
-      head: { sha: snapshot.pullRequest.head.sha },
-      draft: snapshot.pullRequest.draft,
-      user: { login: snapshot.pullRequest.author }
-    }
-  });
-  if (webhookSecret === null) throw new Error("Webhook secret is required for live webhook acceptance.");
-  const signature = `sha256=${createHmac("sha256", webhookSecret).update(payload).digest("hex")}`;
-  let firstStatus = null;
-  let secondStatus = null;
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const response = await fetch(webhookUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-GitHub-Event": "pull_request",
-        "X-GitHub-Delivery": deliveryId,
-        "X-Hub-Signature-256": signature
-      },
-      body: payload
-    });
-    if (response.status !== 202) {
-      throw new Error(`Webhook acceptance returned HTTP ${response.status}; expected 202.`);
-    }
-    const body = await response.json();
-    if (attempt === 1) firstStatus = body?.status;
-    if (attempt === 2) secondStatus = body?.status;
+const deliveryId = process.env.FORGEIQ_LIVE_GITHUB_DELIVERY_ID?.trim()
+  ?? `forgeiq-live-${Date.now()}-${process.pid}`;
+if (!/^[A-Za-z0-9-]{1,128}$/.test(deliveryId)) throw new Error("Live delivery ID is invalid.");
+const payload = JSON.stringify({
+  action: "opened",
+  installation: { id: installationId },
+  repository: {
+    owner: { login: snapshot.repository.owner },
+    name: snapshot.repository.name,
+    full_name: snapshot.repository.fullName,
+    html_url: snapshot.repository.htmlUrl
+  },
+  pull_request: {
+    number: snapshot.pullRequest.number,
+    title: snapshot.pullRequest.title,
+    html_url: snapshot.pullRequest.htmlUrl,
+    base: { sha: snapshot.pullRequest.base.sha },
+    head: { sha: snapshot.pullRequest.head.sha },
+    draft: snapshot.pullRequest.draft,
+    user: { login: snapshot.pullRequest.author }
   }
-  if (firstStatus !== "queued") throw new Error(`First webhook delivery returned status ${firstStatus}; expected queued.`);
-  if (secondStatus !== "duplicate") throw new Error(`Repeated webhook delivery returned status ${secondStatus}; expected duplicate.`);
-  process.stdout.write(`webhook=accepted delivery=${deliveryId} duplicate=deduplicated\n`);
+});
+if (webhookSecret === null) throw new Error("Webhook secret is required for live webhook acceptance.");
+const signature = `sha256=${createHmac("sha256", webhookSecret).update(payload).digest("hex")}`;
+let firstStatus = null;
+let secondStatus = null;
+for (let attempt = 1; attempt <= 2; attempt += 1) {
+  const response = await fetch(webhookEndpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-GitHub-Event": "pull_request",
+      "X-GitHub-Delivery": deliveryId,
+      "X-Hub-Signature-256": signature
+    },
+    body: payload
+  });
+  if (response.status !== 202) {
+    throw new Error(`Webhook acceptance returned HTTP ${response.status}; expected 202.`);
+  }
+  const body = await response.json();
+  if (attempt === 1) firstStatus = body?.status;
+  if (attempt === 2) secondStatus = body?.status;
 }
+if (firstStatus !== "queued") throw new Error(`First webhook delivery returned status ${firstStatus}; expected queued.`);
+if (secondStatus !== "duplicate") throw new Error(`Repeated webhook delivery returned status ${secondStatus}; expected duplicate.`);
+process.stdout.write(`webhook=accepted delivery=${deliveryId} duplicate=deduplicated\n`);
 
 const result = {
   schemaVersion: "0.2.4",
@@ -194,10 +208,35 @@ const stale = await publishGitHubPullRequestReview({
 });
 if (stale.status !== "stale") throw new Error(`Stale live PR check returned ${stale.status}; expected stale.`);
 
+const closedSnapshot = {
+  ...snapshot,
+  pullRequest: { ...snapshot.pullRequest, state: "closed" }
+};
+const closed = await publishGitHubPullRequestReview({
+  snapshot: closedSnapshot,
+  result,
+  token: token.token,
+  publisherLogin
+});
+if (closed.status !== "closed") throw new Error(`Closed live PR check returned ${closed.status}; expected closed.`);
+
+const draftSnapshot = {
+  ...snapshot,
+  pullRequest: { ...snapshot.pullRequest, draft: true }
+};
+const draft = await publishGitHubPullRequestReview({
+  snapshot: draftSnapshot,
+  result,
+  token: token.token,
+  publisherLogin
+});
+if (draft.status !== "draft") throw new Error(`Draft live PR check returned ${draft.status}; expected draft.`);
+
 process.stdout.write(
   `account=${account} repository=${snapshot.repository.fullName} pull_request=${snapshot.pullRequest.number} `
   + `head=${snapshot.pullRequest.head.sha.slice(0, 12)} publication=${publication.status} `
-  + `comments=${publication.commentsPosted} duplicate=${duplicate.status} stale=${stale.status}\n`
+  + `comments=${publication.commentsPosted} duplicate=${duplicate.status} stale=${stale.status} `
+  + `closed=${closed.status} draft=${draft.status}\n`
 );
 process.stdout.write(
   `permissions=${Object.entries(token.permissions).map(([name, access]) => `${name}:${access}`).sort().join(",") || "none-returned"}\n`

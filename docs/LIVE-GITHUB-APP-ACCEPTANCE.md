@@ -35,12 +35,15 @@ Do not record credentials, private keys, installation tokens, webhook bodies or 
 
 | Check | Evidence |
 | --- | --- |
-| App account and installation | Approved account; installation ID |
-| Webhook durable enqueue | Delivery ID; HTTP `202`; inbox/job state |
-| Worker claim and process | Claim, lease, acknowledgement or safe skip |
-| Exact-head publication | Pull-request URL; 12-character head SHA; review ID |
-| Added-line inline comment | File path and line; human review |
-| Duplicate delivery suppression | Repeated delivery ID; duplicate outcome |
-| Stale/closed/draft safety | Recorded outcome and current head |
-| Human review | Reviewer identity; approval/dismissal |
-| AI opt-in (if applicable) | Approved account/model; redacted fixture; quality gate |
+| App account and installation | **Blocked** - no approved disposable account or installation credentials were supplied. |
+| Webhook durable enqueue | **Blocked** - no deployed HTTPS receiver or disposable delivery was available. |
+| Worker claim and process | **Blocked** - no disposable PostgreSQL worker deployment was available for operator observation. |
+| Exact-head publication | **Blocked** - no disposable pull request or human-reviewed review was available. |
+| Added-line inline comment | **Blocked** - no synthetic pull request line or human review was available. |
+| Duplicate delivery suppression | **Blocked** - no live repeated delivery ID was executed. |
+| Stale/closed/draft safety | **Blocked** - the live runner has checks for these outcomes, but no live disposable PR was available to exercise them. |
+| Human review | **Blocked** - reviewer identity and approval/dismissal are pending external execution. |
+| AI opt-in (if applicable) | **Not applicable** - no live AI provider review is required for the synthetic static finding. |
+
+This record is intentionally not marked passed. Do not convert it to passed unless each live
+check has real, sanitized evidence and a named human reviewer has approved the synthetic result.
