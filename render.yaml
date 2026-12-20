@@ -4,6 +4,7 @@ services:
     runtime: docker
     dockerfilePath: ./apps/webhook/Dockerfile
     healthCheckPath: /healthz
+    plan: starter
     envVars:
       - key: FORGEIQ_POSTGRES_URL
         fromDatabase:
@@ -11,8 +12,19 @@ services:
           property: connectionString
       - key: FORGEIQ_GITHUB_WEBHOOK_SECRET
         sync: false
+      - key: FORGEIQ_POSTGRES_POOL_MAX
+        value: 10
+      - key: FORGEIQ_POSTGRES_IDLE_TIMEOUT_MS
+        value: 30000
+      - key: FORGEIQ_POSTGRES_CONNECTION_TIMEOUT_MS
+        value: 10000
+      - key: FORGEIQ_POSTGRES_STATEMENT_TIMEOUT_MS
+        value: 30000
+      - key: FORGEIQ_POSTGRES_SSL
+        value: require
 
 databases:
   - name: forgeiq-postgres
     databaseName: forgeiq
     user: forgeiq
+    plan: basic-1gb

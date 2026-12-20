@@ -1,0 +1,148 @@
+# Production PostgreSQL and Queue Operations
+
+ForgeIQ's production queue is PostgreSQL 16 or newer. The hosted receiver runs both migrations inside one advisory-lock-protected transaction before accepting traffic.
+
+## Provisioning
+
+Create a private PostgreSQL database with:
+
+- PostgreSQL 16 or newer.
+- Automated daily physical backups with point-in-time recovery.
+- TLS enabled for application connections.
+- A dedicated least-privilege application role with `CONNECT`, table `SELECT/INSERT/UPDATE/DELETE`, and `USAGE/SELECT` for the identity sequence.
+- Database, pool and migration credentials injected through the secret manager; never in queue payloads or source.
+
+For Render, `render.yaml` provisions `forgeiq-postgres` and the `forgeiq-github-webhook` service. Set `FORGEIQ_GITHUB_WEBHOOK_SECRET` before deploying. The database and service pool settings are deliberately configurable through environment variables.
+
+Pool defaults are 10 connections, 30 seconds idle timeout, 10 seconds connection timeout and 30 seconds statement timeout. Size the pool for `2` connections per process plus the per-head advisory-lock connection used by each worker. Do not set a pool larger than the database's connection limit less reserve capacity for migrations, backups and operators.
+
+Set `FORGEIQ_POSTGRES_SSL=require` for TLS providers that use a publicly trusted certificate. For an organization that supplies a custom CA, set `FORGEIQ_POSTGRES_SSL=no-verify` only with the platform's private certificate policy and configure `rejectUnauthorized` as appropriate in the host; `no-verify` is not a production default.
+
+## Migrations
+
+Deploy migrations before traffic or through an explicit release pre-deploy job:
+
+```bash
+psql "$FORGEIQ_POSTGRES_URL" -v ON_ERROR_STOP=1 \
+  -f packages/github/migrations/001_github_review_queue.sql
+psql "$FORGEIQ_POSTGRES_URL" -v ON_ERROR_STOP=1 \
+  -f packages/github/migrations/002_github_review_queue_fencing.sql
+```
+
+Rules:
+
+1. Take and verify a backup before applying an unfamiliar migration.
+2. Run migrations with `ON_ERROR_STOP=1`; neither migration is destructive.
+3. Apply `001` before `002`.
+4. Re-running both is safe because the migration SQL is idempotent.
+5. Migrations require PostgreSQL 16. The webhook startup runner uses a transaction-level advisory lock so concurrent instances cannot race migration setup.
+6. Before rollout, apply to a copy of production and run the PostgreSQL integration suite against it.
+
+## Worker lease policy
+
+The initial production policy is:
+
+| Setting | Production value | Reason |
+|---|---:|---|
+| Maximum attempts | `5` | Bounded retries avoid unbounded queue growth |
+| Lease | `120,000 ms` | Covers normal token, checkout and review operations |
+| Heartbeat | `30,000 ms` | Three heartbeats per lease keep ownership explicit |
+| Retry delay | `30,000 ms` plus caller jitter | Avoid synchronized retry storms |
+| Maximum retry delay | `15 minutes` | Cap backoff for long outages |
+| Statement timeout | `30,000 ms` | Fails pathological database operations |
+| Worker poll interval | `1 second` | Low queue latency without a hot database loop |
+
+Use an exponential delay of `30 seconds * 2^(attempt - 1)`, capped at 15 minutes, with at most 25% jitter. A `leaseMs` under normal processing time must not be used; heartbeat loss aborts publication and leaves the job for a replacement worker.
+
+Every heartbeat, acknowledgement and retry must use the claimed fencing token. Operators must never call state-changing queue methods by delivery ID alone. The per-head advisory lock serializes one repository/pull-request/head chain across workers.
+
+## Retention
+
+Keep completed and dead-letter rows for an initial 30-day audit window. Before a purge, export and archive rows where required by incident or compliance policy.
+
+```sql
+-- Run in a transaction from an operator window.
+DELETE FROM forgeiq_github_review_jobs
+WHERE state = 'completed'
+  AND completed_at < NOW() - INTERVAL '30 days';
+
+DELETE FROM forgeiq_github_review_jobs
+WHERE state = 'dead_letter'
+  AND dead_lettered_at < NOW() - INTERVAL '30 days';
+
+-- Remove orphaned inbox rows only after dependent jobs are gone.
+DELETE FROM forgeiq_github_webhook_deliveries d
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM forgeiq_github_review_jobs j
+  WHERE j.delivery_id = d.delivery_id
+);
+```
+
+Run retention during a low-volume window and monitor row counts, database size and webhook deduplication behavior. Deleting an inbox row before its 30-day deduplication window can allow an old GitHub retry to enqueue the same delivery again.
+
+## Dead-letter inspection
+
+Use the queue API rather than exposing raw payload text in dashboards or logs:
+
+```ts
+const deadLetters = await queue.listDeadLetters(25);
+for (const item of deadLetters) {
+  console.log({
+    id: item.id,
+    deliveryId: item.deliveryId,
+    attempts: item.attempts,
+    failureCode: item.failureCode,
+    deadLetteredAt: item.deadLetteredAt,
+    invalidPayload: item.invalidPayload === true
+  });
+}
+```
+
+Inspect the associated delivery and GitHub event only in the secret-controlled operator environment. Failure codes are fixed values; raw exception messages are not persisted.
+
+## Replay
+
+Replay only after confirming the root cause is fixed and the target head is still an expected review target. Replays reset the attempt counter and are explicit, not automatic:
+
+```ts
+const replayed = await queue.requeueDeadLetter(jobId);
+if (!replayed) throw new Error("Dead-letter row was not found.");
+```
+
+After replay, require a normal claim and fenced lease. For a stale head, the worker returns terminal stale status rather than publishing a review against the wrong commit. The requeue operation must be audited with delivery ID, operator identity and incident/change ticket.
+
+For bulk replay, fetch a bounded list, requeue each ID only once, and stop on any database error. Never requeue completed jobs or replay while the source outage is still active.
+
+## Backup and restore
+
+Use provider-managed physical backups plus continuous WAL/PITR:
+
+- Verify daily that a backup exists and the latest restore point is recent.
+- Perform a quarterly restore into an isolated network and verify table counts, migration state and queue claims.
+- RPO: 15 minutes for PITR; RTO: 60 minutes for the queue tier.
+- Before restore, stop webhook and worker traffic, restore to a new database instance, apply migrations only if the migration is missing, run smoke queries, change DNS/secret configuration atomically, then resume traffic.
+- Never restore over a live database.
+
+Example restore verification:
+
+```sql
+SELECT state, count(*) FROM forgeiq_github_review_jobs GROUP BY state;
+SELECT count(*) FROM forgeiq_github_webhook_deliveries;
+SELECT to_regclass('forgeiq_github_review_jobs');
+```
+
+Test a clean claim and a harmless duplicate delivery against the restored database before allowing GitHub traffic.
+
+## Incident signals
+
+Alert on:
+
+- Webhook `503` responses or persistence failures.
+- Queue depth, oldest queued age and claim failures.
+- Dead-letter count growth.
+- Lease expiry/reclaim rate.
+- Heartbeat loss.
+- Database connections at 80% of the pool or server limit.
+- Migration startup failures.
+- Replication lag and failed backup/PITR verification.
