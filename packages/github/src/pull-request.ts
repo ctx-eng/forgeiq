@@ -49,6 +49,13 @@ function nonNegativeInteger(value: unknown, field: string): number {
   return value;
 }
 
+function normalizeGitSha(value: unknown, field: string): string {
+  if (typeof value !== "string" || !/^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/.test(value)) {
+    throw new Error(`GitHub API response has invalid ${field}; expected a full 40 or 64 character SHA.`);
+  }
+  return value.toLowerCase();
+}
+
 function mapFileStatus(value: unknown): GitChangeStatus {
   switch (value) {
     case "added": return "added";
@@ -71,6 +78,13 @@ function normalizePullRequestFile(value: unknown): GitHubPullRequestFile {
     changes: nonNegativeInteger(value.changes, "files[].changes"),
     patch: stringOrNull(value.patch)
   };
+}
+
+function positiveInteger(value: unknown, field: string): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1) {
+    throw new Error(`GitHub API response has invalid ${field}; expected a positive integer.`);
+  }
+  return value as number;
 }
 
 async function parseJsonResponse(response: GitHubFetchResponse, endpoint: string): Promise<unknown> {
@@ -151,7 +165,7 @@ export async function fetchGitHubPullRequest(
       defaultBranch: stringOrNull(repositoryData.default_branch)
     },
     pullRequest: {
-      number: nonNegativeInteger(pullData.number, "number"),
+      number: positiveInteger(pullData.number, "number"),
       title: requiredString(pullData.title, "title"),
       body: stringOrNull(pullData.body),
       state,
@@ -160,11 +174,11 @@ export async function fetchGitHubPullRequest(
       author: requiredString(pullData.user.login, "user.login"),
       base: {
         ref: requiredString(pullData.base.ref, "base.ref"),
-        sha: requiredString(pullData.base.sha, "base.sha")
+        sha: normalizeGitSha(pullData.base.sha, "base.sha")
       },
       head: {
         ref: requiredString(pullData.head.ref, "head.ref"),
-        sha: requiredString(pullData.head.sha, "head.sha")
+        sha: normalizeGitSha(pullData.head.sha, "head.sha")
       }
     },
     files,
