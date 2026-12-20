@@ -32,6 +32,23 @@ export type {
 } from "./review-publisher.js";
 
 export {
+  publishGitHubPullRequestCheckRun,
+  publishGitHubReviewCheckStatus,
+  publishGitHubPullRequestCheckStatus,
+  mapReviewFindingsToCheckConclusion,
+  GitHubCheckPublishError
+} from "./check-run-publisher.js";
+export type {
+  GitHubCheckApiResponse,
+  GitHubCheckFetch,
+  GitHubReviewCheckMode,
+  GitHubReviewCheckPolicy,
+  GitHubReviewCheckPolicyOption,
+  PublishGitHubPullRequestCheckOptions,
+  PublishGitHubPullRequestCheckResult
+} from "./check-run-publisher.js";
+
+export {
   acceptGitHubPullRequestWebhook,
   processGitHubPullRequestReviewJob,
   GitHubWebhookIntakeError,

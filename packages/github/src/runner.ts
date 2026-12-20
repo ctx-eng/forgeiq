@@ -254,10 +254,17 @@ export async function runGitHubReviewWorkerOnce(
       const processed = await Promise.race([processing, leaseLoss]);
       if (leaseLost) throw leaseLostError();
       if (typeof processed === "object" && processed !== null) {
-        const result = processed as { status?: unknown; publication?: { status?: unknown } };
+        const result = processed as {
+          status?: unknown;
+          publication?: { status?: unknown };
+          check?: { status?: unknown };
+        };
         const publicationStatus = result.publication?.status;
-        const outcome = typeof publicationStatus === "string"
-          ? publicationStatus
+        const checkStatus = result.check?.status;
+        const outcome = typeof checkStatus === "string"
+          ? checkStatus
+          : typeof publicationStatus === "string"
+            ? publicationStatus
           : result.status === "stale" || result.status === "closed" || result.status === "draft"
             ? result.status
             : undefined;
