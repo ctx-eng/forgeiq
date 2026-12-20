@@ -183,7 +183,6 @@ export async function runGitHubReviewWorkerOnce(
         scheduleHeartbeat();
       });
     }, heartbeatIntervalMs);
-    timer.unref?.();
   };
 
   const assertLease = async (): Promise<void> => {
