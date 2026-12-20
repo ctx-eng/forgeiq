@@ -1725,6 +1725,53 @@ export const GOLDEN_REVIEW_CORPUS: readonly GoldenReviewCase[] = [
     falsePositiveLabels: [{ evidence: "toMatchObject({ id: expect.any(String)", category: "testing" }],
     split: "development",
     provenance: "synthetic-agent-authored"
+  },
+
+  // --- Final negative cases completing the 20/20 per-specialist target ---
+  {
+    id: "security-parameterized-nosql-update",
+    specialist: "security",
+    source: "export async function rename(db: { updateOne: (filter: { email: string }, set: { name: string }) => Promise<unknown> }, email: string, name: string) { return db.updateOne({ email }, { name }); }",
+    expectedFindings: [],
+    falsePositiveLabels: [{ evidence: "updateOne({ email }, { name })", category: "security" }],
+    split: "heldout",
+    provenance: "synthetic-agent-authored"
+  },
+  {
+    id: "correctness-discarded-promise-documented",
+    specialist: "correctness",
+    source: "export function audit(event: unknown) { void persist(event).catch(report); }",
+    expectedFindings: [],
+    falsePositiveLabels: [{ evidence: "void persist(event)", category: "correctness" }],
+    split: "development",
+    provenance: "synthetic-agent-authored"
+  },
+  {
+    id: "reliability-healthcheck-no-throw",
+    specialist: "reliability",
+    source: "export async function health(checks: Array<() => Promise<boolean>>) { const results = await Promise.all(checks.map((check) => check().catch(() => false))); return results.every(Boolean); }",
+    expectedFindings: [],
+    falsePositiveLabels: [{ evidence: "check().catch(() => false)", category: "reliability" }],
+    split: "heldout",
+    provenance: "synthetic-agent-authored"
+  },
+  {
+    id: "performance-chunked-processing",
+    specialist: "performance",
+    source: "export async function ingest(items: string[], worker: (item: string) => Promise<void>) { for (let i = 0; i < items.length; i += 10) await Promise.all(items.slice(i, i + 10).map(worker)); }",
+    expectedFindings: [],
+    falsePositiveLabels: [{ evidence: "items.slice(i, i + 10).map(worker)", category: "performance" }],
+    split: "development",
+    provenance: "synthetic-agent-authored"
+  },
+  {
+    id: "testing-property-based",
+    specialist: "testing",
+    source: "import { expect, test } from \"vitest\";\nimport fc from \"fast-check\";\nexport function suite() { test(\"roundtrip\", () => { fc.assert(fc.property(fc.string(), (s) => decode(encode(s)) === s)); }); }",
+    expectedFindings: [],
+    falsePositiveLabels: [{ evidence: "fc.assert(fc.property(", category: "testing" }],
+    split: "heldout",
+    provenance: "synthetic-agent-authored"
   }
 ];
 

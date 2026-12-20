@@ -25,8 +25,8 @@ test("golden corpus covers every specialist with positive and negative cases in 
     const cases = GOLDEN_REVIEW_CORPUS.filter((entry) => entry.specialist === specialist);
     const positive = cases.filter((entry) => entry.expectedFindings.length > 0);
     const negative = cases.filter((entry) => entry.expectedFindings.length === 0);
-    assert.ok(positive.length >= 2, `${specialist} needs at least 2 positive cases`);
-    assert.ok(negative.length >= 2, `${specialist} needs at least 2 negative cases`);
+    assert.ok(positive.length >= 20, `${specialist} needs at least 20 positive cases`);
+    assert.ok(negative.length >= 20, `${specialist} needs at least 20 negative cases`);
     for (const split of ["development", "heldout"] as const) {
       const splitCases = cases.filter((entry) => (entry.split ?? "development") === split);
       assert.ok(splitCases.length > 0, `${specialist} has no ${split} cases`);
