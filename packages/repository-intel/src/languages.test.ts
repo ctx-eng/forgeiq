@@ -4,6 +4,7 @@ import {
   LanguageAdapterRegistry,
   defaultLanguageAdapterRegistry,
   pythonAdapter,
+  rustAdapter,
   typescriptAdapter,
   type LanguageAdapter
 } from "./languages/index.js";
@@ -23,19 +24,22 @@ test("registry claims each adapter's extensions exactly once", () => {
   assert.equal(registry.adapterForPath("src/app.tsx")?.id, "typescript");
   assert.equal(registry.adapterForPath("src/app.py")?.id, "python");
   assert.equal(registry.adapterForPath("src/app.pyi")?.id, "python");
+  assert.equal(registry.adapterForPath("src/app.rs")?.id, "rust");
   assert.equal(registry.adapterForPath("src/app.md"), null);
   assert.equal(registry.adapterForPath("Makefile"), null);
   const extensions = registry.extensions();
   assert.ok(extensions.has(".ts"));
   assert.ok(extensions.has(".py"));
-  assert.equal(extensions.size, typescriptAdapter.extensions.length + pythonAdapter.extensions.length);
+  assert.ok(extensions.has(".rs"));
+  assert.equal(extensions.size, typescriptAdapter.extensions.length + pythonAdapter.extensions.length + rustAdapter.extensions.length);
 });
 
 test("every registered adapter satisfies the indexing contract deterministically", async () => {
   const registry = defaultLanguageAdapterRegistry();
   const fixtures: Array<{ path: string; content: string }> = [
     { path: "src/sample.ts", content: "import { x } from './x';\nexport function run(): number { return x; }\n" },
-    { path: "src/sample.py", content: "import os\nfrom . import sibling\n\ndef run():\n    return 1\n" }
+    { path: "src/sample.py", content: "import os\nfrom . import sibling\n\ndef run():\n    return 1\n" },
+    { path: "src/sample.rs", content: "use std::collections::HashMap;\nuse crate::util::helper;\n\npub fn run() {}\n" }
   ];
   for (const adapter of registry.list()) {
     const fixture = fixtures.find((item) => adapter.extensions.some((ext) => item.path.endsWith(ext)));
@@ -118,6 +122,93 @@ test("python adapter resolves relative and absolute local imports only", () => {
   assert.equal(pythonAdapter.resolveLocalImport?.("src/pkg/main.py", "os", context), null);
   assert.equal(pythonAdapter.resolveLocalImport?.("src/pkg/main.py", "django.db", context), null);
   assert.equal(pythonAdapter.resolveLocalImport?.("src/pkg/main.py", ".missing", context), null);
+});
+
+test("rust adapter extracts use/mod imports and item symbols with locations", async () => {
+  const content = [
+    "use std::collections::HashMap;",
+    "use crate::util::{helper, other};",
+    "use crate::config::Settings as Config;",
+    "use super::shared::State;",
+    "mod local;",
+    "pub mod nested {",
+    "    pub fn inner() {}",
+    "}",
+    "",
+    "pub struct Store {",
+    "    map: HashMap<String, String>,",
+    "}",
+    "",
+    "impl Store {",
+    "    pub async fn save(&self) {}",
+    "}",
+    "",
+    "pub enum Mode { Fast, Slow }",
+    "trait Loader {",
+    "    fn load(&self);",
+    "}",
+    "const LIMIT: usize = 10;",
+    "type Result<T> = std::result::Result<T, Error>;"
+  ].join("\n");
+  const indexed = await rustAdapter.index(walked("src/main.rs", content));
+  assert.equal(indexed.language, "rust");
+  assert.deepEqual(indexed.imports, [
+    "crate::config::Settings",
+    "crate::util",
+    "self::local",
+    "std::collections::HashMap",
+    "super::shared::State"
+  ].sort());
+  assert.ok(indexed.exports.includes("Store"));
+  assert.ok(indexed.exports.includes("Mode"));
+  const byName = new Map(indexed.symbols.map((symbol) => [symbol.name, symbol]));
+  assert.equal(byName.get("Store")?.kind, "class");
+  assert.equal(byName.get("Store")?.exported, true);
+  assert.equal(byName.get("Mode")?.kind, "enum");
+  assert.equal(byName.get("Loader")?.kind, "interface");
+  assert.equal(byName.get("save")?.kind, "method");
+  assert.equal(byName.get("save")?.async, true);
+  assert.equal(byName.get("inner")?.kind, "method");
+  assert.equal(byName.get("LIMIT")?.kind, "variable");
+  assert.equal(byName.get("Result")?.kind, "type");
+  assert.equal(byName.get("run")?.line, undefined);
+});
+
+test("rust adapter tolerates binary content and multiline use statements", async () => {
+  const binary = await rustAdapter.index(walked("src/blob.rs", "const x = \"\0\";\n"));
+  assert.equal(binary.language, "unknown");
+  assert.equal(binary.lineCount, 0);
+
+  const multiline = await rustAdapter.index(walked(
+    "src/lib.rs",
+    "use crate::foo::{\n    bar,\n    baz,\n};\nuse std::fmt;\n"
+  ));
+  assert.ok(multiline.imports.includes("crate::foo"));
+  assert.ok(multiline.imports.includes("std::fmt"));
+});
+
+test("rust adapter resolves crate, self, super and mod-declaration imports only", () => {
+  const knownFiles = new Set([
+    "src/lib.rs",
+    "src/util.rs",
+    "src/util/helper.rs",
+    "src/config/mod.rs",
+    "src/foo/bar.rs",
+    "src/foo/baz.rs",
+    "src/foo/bar/qux.rs",
+    "tests/integration_test.rs"
+  ]);
+  const context = { root: "/repo", knownFiles };
+
+  assert.equal(rustAdapter.resolveLocalImport?.("src/main.rs", "crate::util", context), "src/util.rs");
+  assert.equal(rustAdapter.resolveLocalImport?.("src/main.rs", "crate::util::helper", context), "src/util/helper.rs");
+  assert.equal(rustAdapter.resolveLocalImport?.("src/main.rs", "crate::config::Settings", context), "src/config/mod.rs");
+  assert.equal(rustAdapter.resolveLocalImport?.("src/foo/bar.rs", "self::qux", context), "src/foo/bar/qux.rs");
+  assert.equal(rustAdapter.resolveLocalImport?.("src/foo/bar.rs", "super::baz", context), "src/foo/baz.rs");
+  assert.equal(rustAdapter.resolveLocalImport?.("src/foo/bar.rs", "crate::missing", context), null);
+  // External crates and stdlib modules never resolve.
+  assert.equal(rustAdapter.resolveLocalImport?.("src/main.rs", "serde::Serialize", context), null);
+  assert.equal(rustAdapter.resolveLocalImport?.("src/main.rs", "std::collections::HashMap", context), null);
 });
 
 test("adapter contract rejects duplicate extension claims", () => {

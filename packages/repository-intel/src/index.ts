@@ -15,6 +15,7 @@ export {
   defaultLanguageAdapters,
   defaultLanguageAdapterRegistry,
   pythonAdapter,
+  rustAdapter,
   typescriptAdapter
 } from "./languages/index.js";
 export type { LanguageAdapter, LanguageIndexInput, LanguageResolutionContext } from "./languages/index.js";

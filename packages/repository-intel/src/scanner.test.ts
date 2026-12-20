@@ -132,13 +132,15 @@ test("reports language coverage for recognized but unsupported sources", async (
     await writeFile(path.join(root, "notes.md"), "# not a source file\n");
 
     const index = await scanRepository(root, { cache: false, maxFileBytes: 1_000_000 });
-    assert.deepEqual(index.languageCoverage.supported, { python: 1, typescript: 1 });
-    assert.deepEqual(index.languageCoverage.unsupported, { ".go": 1, ".java": 1, ".rs": 1 });
+    assert.deepEqual(index.languageCoverage.supported, { python: 1, rust: 1, typescript: 1 });
+    assert.deepEqual(index.languageCoverage.unsupported, { ".go": 1, ".java": 1 });
     assert.equal(index.languageCoverage.oversizedSkipped, 1);
     assert.equal(index.languageCoverage.fileLimitReached, false);
-    // Unsupported files are never indexed or graphed.
-    assert.ok(!index.files.some((file) => /\.(go|rs|java)$/.test(file.path)));
-    assert.equal(index.cache.scannedFiles, 2);
+    // Rust files are indexed by the rust adapter; other unsupported files are not.
+    const rustFile = index.files.find((file) => file.path === "svc/lib.rs");
+    assert.equal(rustFile?.language, "rust");
+    assert.ok(!index.files.some((file) => /\.(go|java)$/.test(file.path)));
+    assert.equal(index.cache.scannedFiles, 3);
 
     const report = await createRepositoryContextReport(index, {
       repositoryRoot: root,
