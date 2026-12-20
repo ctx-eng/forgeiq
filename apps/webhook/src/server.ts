@@ -36,7 +36,10 @@ const OBSERVATION_TYPES = [
   "job_dead_lettered", "lease_lost", "review_outcome"
 ] as const;
 
-const OUTCOMES = new Set(["published", "duplicate", "stale", "published_stale", "published_freshness_unknown", "closed", "draft"]);
+const OUTCOMES = new Set([
+  "published", "updated", "duplicate", "stale", "published_stale",
+  "published_freshness_unknown", "closed", "draft"
+]);
 
 function prometheus(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\"", "\\\"");
