@@ -194,6 +194,25 @@ test("aborts processing and never acknowledges or retries after losing the lease
   assert.equal(queue.retries.length, 0);
 });
 
+test("rejects immediately when the lease is lost even if processing ignores the abort signal", async () => {
+  const queue = new FakeQueue();
+  queue.heartbeatResult = () => false;
+
+  await assert.rejects(
+    runGitHubReviewWorkerOnce({
+      queue,
+      workerId: "worker-1",
+      leaseMs: 60_000,
+      heartbeatIntervalMs: 5,
+      process: async () => new Promise<never>(() => {})
+    }),
+    GitHubReviewLeaseLostError
+  );
+
+  assert.equal(queue.acknowledgements.length, 0);
+  assert.equal(queue.retries.length, 0);
+});
+
 test("rejects an acknowledgement that arrives after the lease was lost", async () => {
   const queue = new FakeQueue();
   queue.ackResult = false;
