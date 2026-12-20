@@ -13,7 +13,27 @@ Create a GitHub App and configure a webhook secret. Grant only the repository pe
 
 Subscribe to the `pull_request` event. The review worker queues `opened`, `synchronize`, `reopened` and `ready_for_review`. Other actions are normalized but not queued by the default intake.
 
-Store the App ID, private key and webhook secret in a secret manager. Do not put these values in repository configuration, job payloads, index snapshots, logs or PR report output.
+Store the App ID, private key and webhook secret in a secret manager. `@forgeiq/github` exposes `SecretManager`, `EnvironmentSecretManager` and `loadGitHubAppCredentials` for host integration. Use secret environment injection or mounted secret files; direct source configuration is not supported. Do not put these values in repository configuration, job payloads, index snapshots, logs or PR report output.
+
+Secret access can be audited by supplying an `audit` callback to `EnvironmentSecretManager`. The callback receives only the secret name and an access result (`read`, `missing` or `error`), never the value. Route these events to the host policy/audit log.
+
+## Credential rotation
+
+Private-key rotation:
+
+1. Generate a new GitHub App private key in GitHub and store it in the secret manager under a new version or staged name.
+2. Update the hosted worker secret reference and verify secret access/audit events.
+3. Perform a rolling deployment. The new process loads the new key; no source or queue job change is required.
+4. Revoke the old key in GitHub only after old workers have drained and stopped.
+
+Webhook-secret rotation:
+
+1. Configure a new webhook secret in GitHub and stage the new value in the secret manager.
+2. Update the hosted receiver secret reference and perform a rolling deployment.
+3. Prefer a brief overlap window when the host supports it. Never include the old or new secret in webhook payloads or logs.
+4. Complete the GitHub webhook configuration change, verify signed deliveries, then revoke the old secret from the manager.
+
+Installation access tokens are created for individual jobs and remain only in process memory. They expire quickly and must not be persisted, logged or copied into queue payloads or reports.
 
 ## Webhook intake and durable delivery
 

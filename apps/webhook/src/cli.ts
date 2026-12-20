@@ -2,7 +2,12 @@ import { readFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { join } from "node:path";
 import { Pool } from "pg";
-import { PostgresGitHubReviewQueue } from "@forgeiq/github";
+import {
+  EnvironmentSecretManager,
+  GITHUB_APP_SECRET_NAMES,
+  PostgresGitHubReviewQueue,
+  SecretManagerError
+} from "@forgeiq/github";
 import { createWebhookRequestHandler } from "./server.js";
 
 function requiredEnvironment(name: string): string {
@@ -57,7 +62,22 @@ async function applyMigrations(pool: Pool): Promise<void> {
 }
 
 const databaseUrl = requiredEnvironment("FORGEIQ_POSTGRES_URL");
-const webhookSecret = requiredEnvironment("FORGEIQ_GITHUB_WEBHOOK_SECRET");
+let webhookSecret: string;
+try {
+  const secretManager = new EnvironmentSecretManager({
+    audit: (name, operation) => {
+      if (operation !== "read") console.error(`Secret access ${operation}: ${name}.`);
+    }
+  });
+  webhookSecret = await secretManager.getSecret(GITHUB_APP_SECRET_NAMES.webhookSecret);
+} catch (error) {
+  if (error instanceof SecretManagerError) {
+    console.error(error.message);
+  } else {
+    console.error("Unable to load the GitHub webhook secret.");
+  }
+  process.exit(1);
+}
 const port = Number(process.env.PORT ?? "3000");
 if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
   throw new Error("PORT must be a valid TCP port.");

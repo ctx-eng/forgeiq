@@ -12,6 +12,10 @@ services:
           property: connectionString
       - key: FORGEIQ_GITHUB_WEBHOOK_SECRET
         sync: false
+      - key: FORGEIQ_GITHUB_APP_ID
+        sync: false
+      - key: FORGEIQ_GITHUB_APP_PRIVATE_KEY
+        sync: false
       - key: FORGEIQ_POSTGRES_POOL_MAX
         value: 10
       - key: FORGEIQ_POSTGRES_IDLE_TIMEOUT_MS
