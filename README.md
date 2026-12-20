@@ -147,6 +147,32 @@ Never pass API keys directly as CLI values or commit them. Use a secret manager 
 
 The OpenAI-compatible adapter uses the Chat Completions endpoint and supports strict JSON Schema output. Some compatible gateways expose only JSON mode; configure `--structured-output json_object` in the CLI if needed. The adapter is intentionally SDK-free so additional providers can be added behind `ReviewModelProvider`.
 
+## Live provider and review quality gates
+
+The opt-in live smoke test is separate from default CI and makes no model request unless explicitly enabled:
+
+```bash
+FORGEIQ_LIVE_SMOKE=1 \
+FORGEIQ_LIVE_ACCOUNT="<approved-account-name>" \
+FORGEIQ_MODEL="<explicit-model-id>" \
+FORGEIQ_LIVE_KEY_ENV="<secret-environment-variable-name>" \
+FORGEIQ_LIVE_FIXTURE="/outside/the/repository/redacted-fixture.json" \
+pnpm --filter @forgeiq/reviewer test:live
+```
+
+Set the selected key environment variable (for example `OPENAI_API_KEY`) in the shell or secret manager. The fixture is a local, redacted JSON file outside the repository. It must contain `{ "cases": [{ "specialist": "security|correctness|reliability|performance|testing", "source": "<synthetic redacted source>", "expectedFindings": [...], "falsePositiveLabels": [...] }] }`. Live runs report precision, recall and false-positive counts per specialist, but never print API keys, provider responses, source text or fixture contents.
+
+The human-reviewed repository corpus is exported by `@forgeiq/reviewer` as `GOLDEN_REVIEW_CORPUS`. It contains small synthetic redacted examples and explicit false-positive labels. It is evaluated with `calculateQualityMetrics(corpus, reviewResults)` and rendered with `formatQualityReport(result)`.
+
+Supported live surface:
+
+| Provider/API | API mode | Model | Limitation |
+|---|---|---|---|
+| OpenAI-compatible endpoints | Chat Completions | Explicit `FORGEIQ_MODEL` value | Strict JSON Schema preferred; not every gateway implements it |
+| OpenAI-compatible gateways | Chat Completions | Explicit gateway model ID | `json_object` mode is available; gateway-specific schema, role, token, timeout and refusal behavior may differ |
+
+Live smoke tests require HTTPS endpoints; only `localhost`/loopback gateways may use HTTP. Native Responses, Anthropic, Gemini and provider-specific SDK APIs are not yet adapters. Source disclosure to a live provider requires separate organizational approval.
+
 ## Programmatic usage
 
 ```ts
@@ -220,7 +246,7 @@ The `@forgeiq/github` package exports `verifyGitHubWebhookSignature`, `parseGitH
 - [x] End-to-end reviewer integration test using the actual adapter class and mocked HTTP transport.
 - [x] Configurable maximum output-token budget.
 - [ ] Live provider call with an explicitly configured account/model.
-- [ ] Labeled golden dataset and human-reviewed precision/recall gates.
+- [ ] Live provider verification for every approved account/model/gateway combination.
 - [ ] PR inline-comment publishing, CI status checks and hosted webhook worker.
 
 Verification: TypeScript project-reference build passed; all 51 automated tests passed; the full CLI completed a review against a local mock provider and emitted an evidence-validated AI finding with model telemetry. Provider tests use mocked transports; no live API key or paid model call was used in this build environment.

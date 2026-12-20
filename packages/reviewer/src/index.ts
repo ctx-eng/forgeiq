@@ -18,3 +18,6 @@ export type {
 } from "./types.js";
 
 export { redactSecretsFromSource } from "./redaction.js";
+export { calculateQualityMetrics, formatQualityReport } from "./quality.js";
+export type { GoldenReviewCase, GoldenReviewFinding, GoldenReviewResult, QualityMetrics, SpecialistReviewResult } from "./quality.js";
+export { GOLDEN_REVIEW_CORPUS } from "./golden-corpus.js";
