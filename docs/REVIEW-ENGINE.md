@@ -103,7 +103,7 @@ The CLI does not accept raw API-key values. Cost is reported as unknown unless b
 
 1. Use a synthetic or redacted fixture outside the repository. Do not place real source, tokens or provider credentials in repository files.
 2. Store the API key in a secret manager or environment variable; use `FORGEIQ_LIVE_KEY_ENV` to select the variable name.
-3. Set `FORGEIQ_LIVE_SMOKE=1`, `FORGEIQ_LIVE_ACCOUNT`, `FORGEIQ_MODEL`, and `FORGEIQ_LIVE_FIXTURE` explicitly.
+3. Set `FORGEIQ_LIVE_SMOKE=1`, `FORGEIQ_LIVE_ACCOUNT`, `FORGEIQ_MODEL`, and `FORGEIQ_LIVE_FIXTURE` explicitly. For a golden-corpus run, set `FORGEIQ_LIVE_CORPUS=golden` instead of `FORGEIQ_LIVE_FIXTURE` and choose `FORGEIQ_LIVE_CORPUS_SPLIT=heldout` (default), `development`, or `all`.
 4. Run `pnpm --filter @forgeiq/reviewer test:live`.
 5. Record the provider, gateway label, account label, model ID, API mode, structured-output mode, precision, recall and false-positive report for each approved specialist.
 
