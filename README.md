@@ -187,7 +187,7 @@ Set the selected key environment variable (for example `OPENAI_API_KEY`) in the 
 
 Live release quality defaults to at least 80% precision and recall with no more than one false positive per specialist and in the aggregate. The gate fails unless the external fixture covers every specialist and all thresholds pass. Threshold overrides must be explicitly approved for a release and use `FORGEIQ_MIN_LIVE_PRECISION`, `FORGEIQ_MIN_LIVE_RECALL`, and `FORGEIQ_MAX_LIVE_FALSE_POSITIVES`.
 
-The human-reviewed repository corpus is exported by `@forgeiq/reviewer` as `GOLDEN_REVIEW_CORPUS`. It contains small synthetic redacted examples and explicit false-positive labels. It is evaluated with `calculateQualityMetrics(corpus, reviewResults)` and rendered with `formatQualityReport(result)`.
+The human-reviewed repository corpus is exported by `@forgeiq/reviewer` as `GOLDEN_REVIEW_CORPUS` (100 synthetic redacted cases: 11 expected-positive and 9 negative/hard-negative per specialist, each tagged `development` or `heldout` via `selectGoldenReviewCorpus`). It is evaluated with `calculateQualityMetrics(corpus, reviewResults)` and rendered with `formatQualityReport(result)`, which reports per-specialist and aggregate case denominators alongside precision, recall and false-positive counts. Cases carry a `provenance` label; held-out cases must not be used for prompt or provider tuning. The corpus remains short of the 20-positive/20-negative per-specialist target and still requires human reviewer sign-off before hosted AI is enabled by default.
 
 Supported live surface:
 

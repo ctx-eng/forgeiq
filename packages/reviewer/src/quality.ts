@@ -9,16 +9,30 @@ export interface GoldenReviewFinding {
   falsePositiveLabel?: boolean;
 }
 
+export type GoldenReviewSplit = "development" | "heldout";
+
 export interface GoldenReviewCase {
   id: string;
   specialist: ReviewSpecialist;
   source: string;
   expectedFindings: GoldenReviewFinding[];
   falsePositiveLabels?: GoldenReviewFinding[];
+  /**
+   * Corpus partition. "development" cases may inform prompt/provider tuning;
+   * "heldout" cases must stay untouched by tuning and are reserved for release
+   * evaluation. Cases without a split are treated as "development".
+   */
+  split?: GoldenReviewSplit;
+  /** How the labels were produced, e.g. "synthetic-baseline" or "synthetic-agent-authored". */
+  provenance?: string;
 }
 
 export interface QualityMetrics {
   specialist: ReviewSpecialist;
+  /** Corpus cases with at least one expected finding. */
+  positiveCases: number;
+  /** Corpus cases with no expected findings (hard negatives / false-positive probes). */
+  negativeCases: number;
   truePositives: number;
   falsePositives: number;
   falseNegatives: number;
@@ -88,6 +102,8 @@ export function calculateQualityMetrics(
   let aggregateTp = 0;
   let aggregateFp = 0;
   let aggregateFn = 0;
+  let aggregatePositiveCases = 0;
+  let aggregateNegativeCases = 0;
 
   for (const specialist of specialists) {
     const cases = corpus.filter((entry) => entry.specialist === specialist);
@@ -164,8 +180,12 @@ export function calculateQualityMetrics(
       }
       falsePositives += unmatched.length;
     }
+    const positiveCases = cases.filter((entry) => entry.expectedFindings.length > 0).length;
+    const negativeCases = cases.length - positiveCases;
     const metrics: QualityMetrics = {
       specialist,
+      positiveCases,
+      negativeCases,
       truePositives,
       falsePositives,
       falseNegatives,
@@ -176,11 +196,15 @@ export function calculateQualityMetrics(
     aggregateTp += truePositives;
     aggregateFp += falsePositives;
     aggregateFn += falseNegatives;
+    aggregatePositiveCases += positiveCases;
+    aggregateNegativeCases += negativeCases;
   }
 
   return {
     categories,
     aggregate: {
+      positiveCases: aggregatePositiveCases,
+      negativeCases: aggregateNegativeCases,
       truePositives: aggregateTp,
       falsePositives: aggregateFp,
       falseNegatives: aggregateFn,
@@ -195,11 +219,11 @@ export function formatQualityReport(result: GoldenReviewResult): string {
   const lines = ["ForgeIQ review quality report", ""];
   for (const metric of result.categories) {
     lines.push(
-      `${metric.specialist}: precision=${format(metric.precision)} recall=${format(metric.recall)} false_positives=${metric.falsePositives} tp=${metric.truePositives} fn=${metric.falseNegatives}`
+      `${metric.specialist}: cases=${metric.positiveCases + metric.negativeCases} (positive=${metric.positiveCases} negative=${metric.negativeCases}) precision=${format(metric.precision)} recall=${format(metric.recall)} false_positives=${metric.falsePositives} tp=${metric.truePositives} fn=${metric.falseNegatives}`
     );
   }
   lines.push(
-    `aggregate: precision=${format(result.aggregate.precision)} recall=${format(result.aggregate.recall)} false_positives=${result.aggregate.falsePositives}`
+    `aggregate: cases=${result.aggregate.positiveCases + result.aggregate.negativeCases} (positive=${result.aggregate.positiveCases} negative=${result.aggregate.negativeCases}) precision=${format(result.aggregate.precision)} recall=${format(result.aggregate.recall)} false_positives=${result.aggregate.falsePositives}`
   );
   return lines.join("\n");
 }
