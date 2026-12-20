@@ -1,7 +1,10 @@
 import { readFile, realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  AnthropicReviewProvider,
+  GeminiReviewProvider,
   OpenAICompatibleReviewProvider,
+  OpenAIResponsesReviewProvider,
   calculateQualityMetrics,
   evaluateQualityGate,
   formatQualityReport,
@@ -15,7 +18,13 @@ if (process.env.FORGEIQ_LIVE_SMOKE !== "1") {
 
 const account = process.env.FORGEIQ_LIVE_ACCOUNT;
 const model = process.env.FORGEIQ_MODEL;
-const keyEnv = process.env.FORGEIQ_LIVE_KEY_ENV ?? "OPENAI_API_KEY";
+const providerName = process.env.FORGEIQ_LIVE_PROVIDER?.trim() || "openai-compatible";
+const defaultKeyEnv = providerName === "anthropic"
+  ? "ANTHROPIC_API_KEY"
+  : providerName === "gemini"
+    ? "GEMINI_API_KEY"
+    : "OPENAI_API_KEY";
+const keyEnv = process.env.FORGEIQ_LIVE_KEY_ENV ?? defaultKeyEnv;
 const apiKey = process.env[keyEnv];
 const fixturePath = process.env.FORGEIQ_LIVE_FIXTURE;
 
@@ -25,8 +34,6 @@ if (!apiKey) throw new Error(`Environment variable ${keyEnv} is not set.`);
 if (!fixturePath) throw new Error("FORGEIQ_LIVE_FIXTURE must point to a redacted external JSON fixture.");
 const structuredOutput = process.env.FORGEIQ_LIVE_STRUCTURED_OUTPUT === "json_object" ? "json_object" : "json_schema";
 const gateway = process.env.FORGEIQ_LIVE_GATEWAY?.trim() || "default-openai-compatible";
-const providerName = process.env.FORGEIQ_LIVE_PROVIDER?.trim() || "openai-compatible";
-
 const resolvedFixturePath = resolve(fixturePath);
 const repoRootPath = await realpath(resolve(new URL("../../../", import.meta.url).pathname));
 let canonicalFixturePath;
@@ -88,15 +95,26 @@ for (const specialist of specialists) {
   }
 }
 
-const provider = new OpenAICompatibleReviewProvider({
+const commonProviderOptions = {
   apiKey,
   model,
   baseUrl: process.env.FORGEIQ_BASE_URL,
   timeoutMs: Number(process.env.FORGEIQ_LIVE_TIMEOUT_MS ?? "45000"),
   maxRetries: Number(process.env.FORGEIQ_LIVE_MAX_RETRIES ?? "0"),
-  maxOutputTokens: Number(process.env.FORGEIQ_LIVE_MAX_OUTPUT_TOKENS ?? "2500"),
-  structuredOutput
-});
+  maxOutputTokens: Number(process.env.FORGEIQ_LIVE_MAX_OUTPUT_TOKENS ?? "2500")
+};
+let provider;
+if (providerName === "openai-responses") {
+  provider = new OpenAIResponsesReviewProvider({ ...commonProviderOptions, structuredOutput });
+} else if (providerName === "anthropic") {
+  provider = new AnthropicReviewProvider(commonProviderOptions);
+} else if (providerName === "gemini") {
+  provider = new GeminiReviewProvider(commonProviderOptions);
+} else if (providerName === "openai-compatible") {
+  provider = new OpenAICompatibleReviewProvider({ ...commonProviderOptions, structuredOutput });
+} else {
+  throw new Error(`Unsupported live provider: ${providerName}`);
+}
 
 const reviewResults = [];
 for (const entry of fixture.cases) {
@@ -122,7 +140,12 @@ for (const entry of fixture.cases) {
 
 const result = calculateQualityMetrics(fixture.cases, reviewResults);
 process.stdout.write(`${formatQualityReport(result)}\n`);
-process.stdout.write(`provider=${providerName} gateway=${gateway} account=${account} model=${model} api_mode=chat_completions structured_output=${structuredOutput}\n`);
+const apiMode = providerName === "openai-compatible"
+  ? "chat_completions"
+  : providerName === "openai-responses"
+    ? "responses"
+    : providerName;
+process.stdout.write(`provider=${providerName} gateway=${gateway} account=${account} model=${model} api_mode=${apiMode} structured_output=${providerName === "anthropic" || providerName === "gemini" ? "provider-native-json" : structuredOutput}\n`);
 
 const gate = evaluateQualityGate(result, thresholds);
 if (!gate.passed) {

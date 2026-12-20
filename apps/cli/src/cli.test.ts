@@ -57,6 +57,18 @@ test("parses explicit AI review configuration without accepting an API key value
   assert.equal(options.maxModelCalls, 3);
 });
 
+test("parses provider-native AI configuration and provider-specific default key environments", () => {
+  const anthropic = parseCliArgs(["review", "--ai", "--provider", "anthropic", "--model", "claude-test"]);
+  assert.equal(anthropic.provider, "anthropic");
+  assert.equal(anthropic.apiKeyEnv, "ANTHROPIC_API_KEY");
+
+  const gemini = parseCliArgs(["review", "--ai", "--provider", "gemini", "--model", "gemini-test"]);
+  assert.equal(gemini.provider, "gemini");
+  assert.equal(gemini.apiKeyEnv, "GEMINI_API_KEY");
+
+  assert.throws(() => parseCliArgs(["review", "--ai", "--provider", "unknown", "--model", "x"]), /provider/i);
+});
+
 test("requires model configuration when AI is enabled", () => {
   assert.throws(() => parseCliArgs(["review", "--ai"]), /requires --model/i);
 });
