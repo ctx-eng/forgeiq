@@ -18,6 +18,7 @@
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
     "test": "node --test dist/*.test.js",
+    "test:postgres": "pnpm build && node --test dist/queue.postgres.integration.test.js",
     "test:live:github": "pnpm build && node scripts/live-github-app-acceptance.mjs"
   }
 }
