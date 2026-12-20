@@ -34,7 +34,9 @@ Validate the v0.2.3 durable queue against a real PostgreSQL server and exercise 
 - [x] No skipped PostgreSQL tests in CI.
 - [x] Concurrent delivery, claim, fencing and same-head serialization behavior is repeated to check for intermittent duplicate claims or publications.
 - [x] The migrations and structural `PgPoolLike` adapter are exercised against PostgreSQL 16 and 17.
-- [ ] Perform a disposable GitHub App integration test with a human-reviewed PR.
+- [ ] **Blocked:** Perform a disposable GitHub App integration test with a human-reviewed PR.
+  Approval is unavailable in this repository environment: no approved disposable repository,
+  installed App credentials, deployed webhook receiver or human reviewer evidence was supplied.
 
 ## Boundary
 
