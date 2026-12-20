@@ -1,3 +1,6 @@
+import type { ReviewSeverity } from "@forgeiq/contracts";
+import type { GitHubReviewCheckPolicy } from "@forgeiq/github";
+
 export interface WorkerConfig {
   databaseUrl: string;
   publisherLogin: string;
@@ -15,6 +18,11 @@ export interface WorkerConfig {
   postgresConnectionTimeoutMs: number;
   postgresStatementTimeoutMs: number;
   postgresSsl: "disable" | "require" | "no-verify";
+  /**
+   * Optional pull-request check-run policy. Undefined keeps check publishing
+   * disabled, preserving the previous worker behavior.
+   */
+  checkPolicy: GitHubReviewCheckPolicy | undefined;
 }
 
 export function requiredEnvironment(environment: NodeJS.ProcessEnv, name: string): string {
@@ -45,6 +53,32 @@ export function databaseSslConfiguration(environment: NodeJS.ProcessEnv): { reje
   if (mode === "require" || mode === "true") return { rejectUnauthorized: true };
   if (mode === "no-verify") return { rejectUnauthorized: false };
   throw new Error("FORGEIQ_POSTGRES_SSL must be disable, require, true, or no-verify.");
+}
+
+const CHECK_SEVERITIES = new Set<ReviewSeverity>(["info", "low", "medium", "high", "critical"]);
+
+function loadCheckPolicy(environment: NodeJS.ProcessEnv): GitHubReviewCheckPolicy | undefined {
+  const mode = environment.FORGEIQ_WORKER_CHECK_POLICY?.trim().toLowerCase();
+  const severity = environment.FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY?.trim().toLowerCase();
+  if (!mode) {
+    if (severity) {
+      throw new Error("FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY requires FORGEIQ_WORKER_CHECK_POLICY=blocking.");
+    }
+    return undefined;
+  }
+  if (mode !== "advisory" && mode !== "blocking") {
+    throw new Error("FORGEIQ_WORKER_CHECK_POLICY must be advisory or blocking.");
+  }
+  if (severity && mode !== "blocking") {
+    throw new Error("FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY requires FORGEIQ_WORKER_CHECK_POLICY=blocking.");
+  }
+  if (severity && !CHECK_SEVERITIES.has(severity as ReviewSeverity)) {
+    throw new Error("FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY must be one of info, low, medium, high, critical.");
+  }
+  return {
+    mode,
+    ...(severity ? { blockingSeverityThreshold: severity as ReviewSeverity } : {})
+  };
 }
 
 export function loadWorkerConfig(environment: NodeJS.ProcessEnv = process.env): WorkerConfig {
@@ -93,6 +127,7 @@ export function loadWorkerConfig(environment: NodeJS.ProcessEnv = process.env): 
     postgresIdleTimeoutMs: environmentInteger(environment, "FORGEIQ_POSTGRES_IDLE_TIMEOUT_MS", 30_000, 1_000, 600_000),
     postgresConnectionTimeoutMs: environmentInteger(environment, "FORGEIQ_POSTGRES_CONNECTION_TIMEOUT_MS", 10_000, 1_000, 120_000),
     postgresStatementTimeoutMs: environmentInteger(environment, "FORGEIQ_POSTGRES_STATEMENT_TIMEOUT_MS", 30_000, 1_000, 900_000),
-    postgresSsl
+    postgresSsl,
+    checkPolicy: loadCheckPolicy(environment)
   };
 }

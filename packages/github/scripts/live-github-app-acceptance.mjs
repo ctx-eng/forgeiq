@@ -4,6 +4,7 @@ import {
   GITHUB_APP_SECRET_NAMES,
   createGitHubInstallationToken,
   fetchGitHubPullRequest,
+  publishGitHubPullRequestCheckRun,
   publishGitHubPullRequestReview
 } from "../dist/index.js";
 
@@ -18,6 +19,11 @@ const pullNumber = Number(process.env.FORGEIQ_LIVE_GITHUB_PULL_NUMBER);
 const installationId = Number(process.env.FORGEIQ_LIVE_GITHUB_INSTALLATION_ID);
 const publisherLogin = process.env.FORGEIQ_LIVE_GITHUB_PUBLISHER_LOGIN?.trim();
 const webhookUrl = process.env.FORGEIQ_LIVE_GITHUB_WEBHOOK_URL?.trim();
+const checkPolicy = process.env.FORGEIQ_LIVE_GITHUB_CHECK_POLICY?.trim().toLowerCase() || null;
+
+if (checkPolicy !== null && checkPolicy !== "advisory" && checkPolicy !== "blocking") {
+  throw new Error("FORGEIQ_LIVE_GITHUB_CHECK_POLICY must be advisory or blocking when set.");
+}
 
 if (!account) throw new Error("FORGEIQ_LIVE_GITHUB_ACCOUNT is required and must name the approved disposable account.");
 if (!/^[A-Za-z0-9_.-]+$/.test(owner ?? "") || owner === "." || owner === "..") throw new Error("FORGEIQ_LIVE_GITHUB_OWNER is required.");
@@ -48,7 +54,8 @@ const token = await createGitHubInstallationToken({
 const requiredPermissions = [
   ["pull_requests", "write"],
   ["contents", "read"],
-  ["metadata", "read"]
+  ["metadata", "read"],
+  ...(checkPolicy === null ? [] : [["checks", "write"]])
 ];
 for (const [permission, requiredAccess] of requiredPermissions) {
   const actualAccess = token.permissions[permission];
@@ -232,11 +239,41 @@ const draft = await publishGitHubPullRequestReview({
 });
 if (draft.status !== "draft") throw new Error(`Draft live PR check returned ${draft.status}; expected draft.`);
 
+let checkSummary = "check=skipped";
+if (checkPolicy !== null) {
+  const checkOptions = {
+    snapshot,
+    result,
+    deliveryId,
+    token: token.token,
+    policy: checkPolicy
+  };
+  const checkPublished = await publishGitHubPullRequestCheckRun(checkOptions);
+  if (checkPublished.status !== "published" && checkPublished.status !== "updated" && checkPublished.status !== "duplicate") {
+    throw new Error(`Live check-run publication returned ${checkPublished.status}; expected published, updated or duplicate.`);
+  }
+  if (checkPublished.headSha !== snapshot.pullRequest.head.sha) {
+    throw new Error("Published check run was not bound to the fetched PR head SHA.");
+  }
+  const checkDuplicate = await publishGitHubPullRequestCheckRun(checkOptions);
+  if (checkDuplicate.status !== "duplicate") {
+    throw new Error(`Repeated live check-run publication returned ${checkDuplicate.status}; expected duplicate.`);
+  }
+  const checkStale = await publishGitHubPullRequestCheckRun({
+    ...checkOptions,
+    snapshot: staleSnapshot
+  });
+  if (checkStale.status !== "stale") {
+    throw new Error(`Stale live check-run publication returned ${checkStale.status}; expected stale.`);
+  }
+  checkSummary = `check=${checkPublished.status} conclusion=${checkPublished.conclusion} duplicate=${checkDuplicate.status} stale=${checkStale.status}`;
+}
+
 process.stdout.write(
   `account=${account} repository=${snapshot.repository.fullName} pull_request=${snapshot.pullRequest.number} `
   + `head=${snapshot.pullRequest.head.sha.slice(0, 12)} publication=${publication.status} `
   + `comments=${publication.commentsPosted} duplicate=${duplicate.status} stale=${stale.status} `
-  + `closed=${closed.status} draft=${draft.status}\n`
+  + `closed=${closed.status} draft=${draft.status} ${checkSummary}\n`
 );
 process.stdout.write(
   `permissions=${Object.entries(token.permissions).map(([name, access]) => `${name}:${access}`).sort().join(",") || "none-returned"}\n`
