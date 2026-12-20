@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.4 — PostgreSQL Acceptance & Multi-worker Reliability (in progress)
+## 0.2.4 — PostgreSQL Acceptance & Multi-worker Reliability (CI-verified implementation)
 
 ### Added
 
@@ -17,10 +17,12 @@
 
 ### Verification status
 
-- CI results and live PostgreSQL integration outcomes are pending the feature-branch workflow run.
+- GitHub Actions on `main` passed the workspace verification suite with the PostgreSQL 16 service container.
+- Eleven real PostgreSQL integration scenarios passed, including concurrent workers, lease recovery, fencing, same-head serialization and signed webhook orchestration.
+- Full workspace typecheck, test and build passed in CI.
 - Production PostgreSQL version compatibility and live GitHub App review publication remain separate deployment acceptance checks.
 
-## 0.2.3 — Durable GitHub Review Queue (in progress)
+## 0.2.3 — Durable GitHub Review Queue (implemented)
 
 ### Added
 
@@ -31,8 +33,8 @@
 
 ### Verification status
 
-- Queue adapter unit tests use a scripted PostgreSQL client; they do not replace integration tests against a real PostgreSQL server.
-- PostgreSQL migration application, multi-process locking tests and full workspace verification remain release gates.
+- Queue adapter unit tests use a scripted PostgreSQL client.
+- PostgreSQL migration application, multi-process locking and end-to-end CI verification are covered by the 0.2.4 acceptance suite.
 
 ## 0.2.1 — AI Model Integration & Review Intelligence
 

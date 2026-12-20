@@ -162,7 +162,7 @@ function emptyChangeSet(root: string): GitChangeSet {
 
 function helpText(): string {
   return [
-    "ForgeIQ v0.2.1 — AI Engineering Intelligence",
+    "ForgeIQ v0.2.4 — AI Engineering Intelligence",
     "",
     "Usage:",
     "  forgeiq scan [--repo <path>] [--format markdown|json] [--out <path>] [--max-files <n>] [--cache-dir <path>] [--no-cache]",
