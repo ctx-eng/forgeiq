@@ -12,6 +12,7 @@ import { createRepositoryContextReport } from "@forgeiq/repository-intel";
 import type { ChangedSourceContext, ReviewOptions, ReviewSpecialist } from "./types.js";
 import { REVIEW_SEVERITY_ORDER, runStaticRules, severityAtLeast } from "./rules.js";
 import { buildReviewProviderInput, validateModelFindings } from "./provider.js";
+import { resolveReviewBudget, selectModelContexts } from "./budget.js";
 import { readModelUsage, responseFindings, summarizeModelUsage } from "./usage.js";
 
 function createSeverityCounts(findings: ReviewFinding[]): ReviewSeverityCounts {
@@ -84,7 +85,27 @@ export async function reviewRepository(
   const modelUsage: ReviewModelCallUsage[] = [];
   if (!options.provider) warnings.push("No AI model provider was configured; findings contain deterministic static checks only.");
 
-  if (options.provider && contexts.length > 0 && findings.length < maxFindings) {
+  // The aggregate input budget bounds what is sent to the model; static rules and
+  // evidence validation always run against the full, untruncated contexts.
+  let modelContexts = contexts;
+  if (options.provider && contexts.length > 0) {
+    const selection = selectModelContexts(contexts, resolveReviewBudget(options.budget));
+    modelContexts = selection.contexts;
+    if (selection.filesExcluded > 0) {
+      warnings.push(`AI review input budget [budget:max-changed-files/max-input-characters] excluded ${selection.filesExcluded} of ${contexts.length} changed file(s) from model requests.`);
+    }
+    if (selection.filesTruncated > 0) {
+      warnings.push(`AI review input budget [budget:max-input-characters] truncated source for ${selection.filesTruncated} changed file(s) before model requests.`);
+    }
+    if (selection.contextEntriesDropped > 0) {
+      warnings.push(`AI review input budget [budget:max-related-context-files/max-input-characters] omitted ${selection.contextEntriesDropped} related-context entr${selection.contextEntriesDropped === 1 ? "y" : "ies"} from model requests.`);
+    }
+    if (modelContexts.length === 0) {
+      warnings.push("AI review was skipped because the input budget excluded every changed file from model requests.");
+    }
+  }
+
+  if (options.provider && modelContexts.length > 0 && findings.length < maxFindings) {
     const defaultSpecialists: ReviewSpecialist[] = ["security", "correctness", "reliability", "performance", "testing"];
     const requestedSpecialists = options.specialists?.length ? options.specialists : defaultSpecialists;
     const uniqueSpecialists = [...new Set(requestedSpecialists)];
@@ -95,7 +116,7 @@ export async function reviewRepository(
     for (const specialist of activeSpecialists) {
       if (findings.length >= maxFindings) break;
       try {
-        const raw = await options.provider.review(buildReviewProviderInput(index.project.name, contexts, specialist));
+        const raw = await options.provider.review(buildReviewProviderInput(index.project.name, modelContexts, specialist));
         const usage = readModelUsage(raw, specialist);
         if (usage) modelUsage.push(usage);
         const validated = validateModelFindings(

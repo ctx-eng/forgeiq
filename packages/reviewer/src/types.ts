@@ -39,6 +39,20 @@ export interface ReviewModelProvider {
   review(input: ReviewProviderInput): Promise<unknown>;
 }
 
+/**
+ * Aggregate bounds applied to the source/context sent to a model provider.
+ * Specialist call count, output tokens and timeouts remain controlled by
+ * `maxModelCalls` and the provider configuration.
+ */
+export interface ReviewBudget {
+  /** Maximum changed files included in each model request (default 20). */
+  maxChangedFiles?: number;
+  /** Maximum related-context entries across the whole review (default 40). */
+  maxRelatedContextFiles?: number;
+  /** Maximum aggregate characters of changed-file source plus related context per request (default 400000). */
+  maxInputCharacters?: number;
+}
+
 export interface ReviewOptions {
   provider?: ReviewModelProvider;
   minSeverity?: ReviewSeverity;
@@ -47,6 +61,8 @@ export interface ReviewOptions {
   maxModelCalls?: number;
   specialists?: ReviewSpecialist[];
   includeInfo?: boolean;
+  /** Aggregate input budget applied to every specialist request. */
+  budget?: ReviewBudget;
 }
 
 export interface ChangedSourceContext extends FileContext {

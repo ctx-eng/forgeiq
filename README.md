@@ -49,6 +49,7 @@ The reviewer can run five sequential specialist passes:
 
 - `ReviewModelRouter` can route specialist passes to different providers or models.
 - The default CLI makes up to five sequential model calls when `--ai` is enabled; `--max-model-calls` limits this number.
+- Every model request is bounded by an aggregate input budget: at most 20 changed files, 40 related-context entries and 400,000 source/context characters per request by default (`--max-ai-files`, `--max-ai-context-files`, `--max-ai-input-chars`). Excluded or truncated context is reported as a `[budget:*]` warning; deterministic rules and evidence validation still run against the full change set.
 - Findings are reconciled across passes. Duplicate evidence is merged while retaining the strongest severity and confidence.
 - Model output remains untrusted until the local validator verifies file membership, changed-line position, field limits, category/severity and exact source evidence.
 - Credentials and likely secret values are redacted from changed source and related context before external model submission. Static findings also mask credential evidence in reports.
@@ -152,6 +153,9 @@ Never pass API keys directly as CLI values or commit them. Use a secret manager 
 | `--timeout-ms <n>` | `45000` | Per-request timeout from 1,000 to 180,000 ms. |
 | `--max-retries <n>` | `2` | Retry limit from 0 to 5 for network errors and transient HTTP statuses. |
 | `--max-output-tokens <n>` | `2500` | Model output budget from 128 to 16,000 tokens; may also use `FORGEIQ_MAX_OUTPUT_TOKENS`. |
+| `--max-ai-files <n>` | `20` | Changed files sent per model request, 1–1,000; may also use `FORGEIQ_MAX_AI_FILES`. |
+| `--max-ai-context-files <n>` | `40` | Related-context entries across the review, 1–10,000; may also use `FORGEIQ_MAX_AI_CONTEXT_FILES`. |
+| `--max-ai-input-chars <n>` | `400000` | Aggregate source/context characters per request, 1–50,000,000; may also use `FORGEIQ_MAX_AI_INPUT_CHARS`. |
 | `--structured-output <mode>` | `json_schema` | `json_schema` or `json_object`. |
 | `--input-cost-per-1m <usd>` | none | Explicit input-token price per million tokens. |
 | `--output-cost-per-1m <usd>` | none | Explicit output-token price per million tokens; configure together with input price. |

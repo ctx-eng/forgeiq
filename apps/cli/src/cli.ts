@@ -39,6 +39,9 @@ export interface CliOptions {
   baseUrl?: string;
   maxModelCalls: number;
   maxOutputTokens: number;
+  maxAiFiles: number;
+  maxAiContextFiles: number;
+  maxAiInputChars: number;
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
   timeoutMs: number;
@@ -50,6 +53,7 @@ const VALUE_OPTIONS = new Set([
   "repo", "base", "head", "format", "out", "max-files", "cache-dir", "owner", "repository", "pull",
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
+  "max-ai-files", "max-ai-context-files", "max-ai-input-chars",
   "provider"
 ]);
 
@@ -136,6 +140,15 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 128 || maxOutputTokens > 16_000) throw new Error("--max-output-tokens must be an integer between 128 and 16000.");
   const structuredOutput = values.get("structured-output") ?? "json_schema";
   if (structuredOutput !== "json_schema" && structuredOutput !== "json_object") throw new Error("--structured-output must be json_schema or json_object.");
+  const parsePositiveInt = (raw: string | undefined, fallback: number, label: string, max: number): number => {
+    if (raw === undefined) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > max) throw new Error(`${label} must be an integer between 1 and ${max}.`);
+    return parsed;
+  };
+  const maxAiFiles = parsePositiveInt(values.get("max-ai-files") ?? process.env.FORGEIQ_MAX_AI_FILES, 20, "--max-ai-files", 1_000);
+  const maxAiContextFiles = parsePositiveInt(values.get("max-ai-context-files") ?? process.env.FORGEIQ_MAX_AI_CONTEXT_FILES, 40, "--max-ai-context-files", 10_000);
+  const maxAiInputChars = parsePositiveInt(values.get("max-ai-input-chars") ?? process.env.FORGEIQ_MAX_AI_INPUT_CHARS, 400_000, "--max-ai-input-chars", 50_000_000);
   const inputCostPerMillion = parseOptionalRate(values.get("input-cost-per-1m") ?? process.env.FORGEIQ_INPUT_USD_PER_1M, "input-cost-per-1m");
   const outputCostPerMillion = parseOptionalRate(values.get("output-cost-per-1m") ?? process.env.FORGEIQ_OUTPUT_USD_PER_1M, "output-cost-per-1m");
   if ((inputCostPerMillion === undefined) !== (outputCostPerMillion === undefined)) {
@@ -165,6 +178,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
     apiKeyEnv,
     ...(baseUrl ? { baseUrl } : {}),
     maxModelCalls,
+    maxAiFiles,
+    maxAiContextFiles,
+    maxAiInputChars,
     timeoutMs,
     maxRetries,
     maxOutputTokens,
@@ -200,6 +216,9 @@ function helpText(): string {
     "  --timeout-ms <n>           Per-request timeout, 1000–180000 (default 45000).",
     "  --max-retries <n>          Retry limit, 0–5 (default 2).",
     "  --max-output-tokens <n>    Maximum model output tokens, 128–16000 (default 2500).",
+    "  --max-ai-files <n>         Changed files per model request, 1–1000 (default 20).",
+    "  --max-ai-context-files <n> Related-context entries per review, 1–10000 (default 40).",
+    "  --max-ai-input-chars <n>   Aggregate source/context characters per request, 1–50000000 (default 400000).",
     "  --structured-output <v>    json_schema (default) or json_object.",
     "  --input-cost-per-1m <usd>  Optional input-token price per million tokens.",
     "  --output-cost-per-1m <usd> Optional output-token price per million tokens.",
@@ -276,6 +295,11 @@ async function run(options: CliOptions): Promise<void> {
     const report = await reviewRepository(index, effectiveChanges, {
       ...(options.minSeverity ? { minSeverity: options.minSeverity } : {}),
       maxModelCalls: options.maxModelCalls,
+      budget: {
+        maxChangedFiles: options.maxAiFiles,
+        maxRelatedContextFiles: options.maxAiContextFiles,
+        maxInputCharacters: options.maxAiInputChars
+      },
       ...(provider ? { provider } : {})
     });
     output = options.format === "json"
