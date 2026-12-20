@@ -1,0 +1,25 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "tsBuildInfoFile": "./.tsbuildinfo"
+  },
+  "references": [
+    {
+      "path": "../../packages/github"
+    },
+    {
+      "path": "../../packages/git"
+    },
+    {
+      "path": "../../packages/repository-intel"
+    },
+    {
+      "path": "../../packages/reviewer"
+    }
+  ],
+  "include": [
+    "src/**/*.ts"
+  ]
+}
