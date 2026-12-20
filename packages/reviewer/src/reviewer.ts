@@ -139,7 +139,7 @@ export async function reviewRepository(
   }).length;
   const severityCounts = createSeverityCounts(findings);
   const result: CodeReviewResult = {
-    schemaVersion: "0.2.1",
+    schemaVersion: "0.2.4",
     generatedAt: new Date().toISOString(),
     repository: { root: index.root, name: index.project.name },
     git: { base: changeSet.base, head: changeSet.head },

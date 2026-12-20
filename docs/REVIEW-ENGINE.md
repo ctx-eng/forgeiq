@@ -1,4 +1,4 @@
-# ForgeIQ Review Engine — v0.2.1
+# ForgeIQ Review Engine — v0.2.4
 
 ## Pipeline
 

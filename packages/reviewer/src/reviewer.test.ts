@@ -34,7 +34,7 @@ test("detects eval, empty catch, unsafe any and debugger only on changed lines",
       files: [{ path: "src/danger.ts", status: "modified", additions: 3, deletions: 0, changedRanges: [{ start: 2, end: 4 }] }]
     };
     const result = await reviewRepository(index, changes);
-    assert.equal(result.schemaVersion, "0.2.1");
+    assert.equal(result.schemaVersion, "0.2.4");
     assert.ok(result.findings.some((finding) => finding.ruleId === "security/no-eval"));
     assert.ok(result.findings.some((finding) => finding.ruleId === "reliability/empty-catch"));
     assert.ok(result.findings.some((finding) => finding.ruleId === "correctness/unsafe-any-assertion"));

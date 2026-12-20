@@ -1,4 +1,4 @@
-export const CONTRACTS_VERSION = "0.2.1" as const;
+export const CONTRACTS_VERSION = "0.2.4" as const;
 
 export type SourceLanguage = "typescript" | "tsx" | "javascript" | "jsx" | "unknown";
 export type GitChangeStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "unknown";
@@ -336,7 +336,7 @@ export interface ReviewModelUsageSummary {
 }
 
 export interface CodeReviewResult {
-  schemaVersion: "0.2.1";
+  schemaVersion: "0.2.4";
   generatedAt: string;
   repository: {
     root: string;

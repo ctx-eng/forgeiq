@@ -2,11 +2,19 @@
 
 **AI Engineering Intelligence — Understand · Review · Test · Build**
 
-**Current release:** `v0.2.1` · TypeScript monorepo · Node.js 22+
+**Current release:** `v0.2.4` · TypeScript monorepo · Node.js 22+
 
-ForgeIQ combines repository intelligence, deterministic code checks and evidence-validated AI review. The current release adds a real OpenAI-compatible model adapter, five specialist review passes, model routing and usage telemetry. AI calls are explicitly opt-in; a normal review remains local and deterministic.
+ForgeIQ combines repository intelligence, deterministic code checks and evidence-validated AI review. The current implementation adds a real OpenAI-compatible model adapter, pull-request review automation, and a PostgreSQL-backed durable GitHub review queue. AI calls are explicitly opt-in; a normal review remains local and deterministic.
 
-## v0.2.1 — AI Model Integration & Review Intelligence
+## v0.2.4 — PostgreSQL Acceptance & Multi-worker Reliability
+
+**Implementation status:** complete; CI-verified on `main`.
+
+Build status: [v0.2.4 verification report](docs/BUILD-STATUS-0.2.4.md)
+
+The v0.2.4 implementation includes real PostgreSQL integration coverage for concurrent delivery deduplication, worker claims, lease recovery, fencing, same-head serialization, lease-loss cancellation, dead-letter replay and signed webhook orchestration. Production PostgreSQL rollout and live GitHub App publication remain deployment checks outside the repository CI suite.
+
+## v0.2.1 — AI Model Integration & Review Intelligence (historical)
 
 Build status: [v0.2.1 verification report](docs/BUILD-STATUS-0.2.1.md) · [v0.2.0 historical report](docs/BUILD-STATUS-0.2.0.md)
 
@@ -198,7 +206,7 @@ The `@forgeiq/github` package exports `verifyGitHubWebhookSignature`, `parseGitH
 - Model findings are advisory and cannot apply patches, push branches, approve or merge pull requests.
 - A clean report does not prove that code is correct or secure.
 
-## v0.2.1 verification and limitations
+## v0.2.1 historical verification and limitations
 
 - [x] Native-fetch OpenAI-compatible Chat Completions adapter.
 - [x] Strict JSON Schema and optional JSON mode.

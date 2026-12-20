@@ -68,7 +68,7 @@ function reviewResult(findings: ReviewFinding[]): CodeReviewResult {
   const findingsBySeverity = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
   for (const item of findings) findingsBySeverity[item.severity] += 1;
   return {
-    schemaVersion: "0.2.1",
+    schemaVersion: "0.2.4",
     generatedAt: "2026-12-11T00:00:00.000Z",
     repository: { root: "/workspace/sample", name: "sample" },
     git: { base: "base-sha", head: "head-sha" },
