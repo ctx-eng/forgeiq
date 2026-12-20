@@ -19,24 +19,28 @@ export interface WithIsolatedGitHubPullRequestCheckoutOptions {
   pullNumber?: number;
 }
 
-export interface CreateIsolatedGitHubPullRequestAnalyzerOptions {
+export interface CreateIsolatedGitHubPullRequestAnalyzerOptions<T = unknown> {
   analyzeCheckout: (input: {
     checkout: IsolatedGitCheckout;
     snapshot: GitHubPullRequestSnapshot;
-  }) => Promise<unknown>;
+  }) => Promise<T>;
   parentDirectory?: string;
   timeoutMs?: number;
   cloneUrlForSnapshot?: (snapshot: GitHubPullRequestSnapshot) => string | undefined;
 }
 
-export function createIsolatedGitHubPullRequestAnalyzer(
-  options: CreateIsolatedGitHubPullRequestAnalyzerOptions
-) {
+export function createIsolatedGitHubPullRequestAnalyzer<T>(
+  options: CreateIsolatedGitHubPullRequestAnalyzerOptions<T>
+): (input: {
+  snapshot: GitHubPullRequestSnapshot;
+  installationToken: string;
+  signal?: AbortSignal;
+}) => Promise<T> {
   return async (input: {
     snapshot: GitHubPullRequestSnapshot;
     installationToken: string;
     signal?: AbortSignal;
-  }): Promise<unknown> => withIsolatedGitHubPullRequestCheckout({
+  }): Promise<T> => withIsolatedGitHubPullRequestCheckout({
     snapshot: input.snapshot,
     installationToken: input.installationToken,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
@@ -49,7 +53,7 @@ export function createIsolatedGitHubPullRequestAnalyzer(
           return cloneUrl === undefined ? {} : { cloneUrl };
         })()),
     analyze: async ({ checkout, snapshot }) => options.analyzeCheckout({ checkout, snapshot })
-  });
+  }) as Promise<T>;
 }
 
 function validateIdentifier(value: string, field: string): string {

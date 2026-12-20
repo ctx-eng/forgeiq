@@ -16,6 +16,32 @@ For Render, `render.yaml` provisions `forgeiq-postgres` and the `forgeiq-github-
 
 The webhook and worker process must load credentials through `SecretManager` implementations from `@forgeiq/github`. `EnvironmentSecretManager` supports both secret environment variables and mounted secret files by appending `_FILE` to a secret name, for example `FORGEIQ_GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/github-app-private-key`. Direct environment variables are suitable only for host environments that provision them from a secret manager; source files and repository configuration must never contain credential values.
 
+## Worker deployment
+
+Deploy the separate `forgeiq-github-review-worker` Render worker from `apps/worker/Dockerfile`. The worker requires:
+
+| Variable | Required | Default | Purpose |
+|---|---:|---:|---|
+| `FORGEIQ_POSTGRES_URL` | yes | none | PostgreSQL queue connection |
+| `FORGEIQ_GITHUB_APP_ID` | yes | none | Numeric GitHub App ID |
+| `FORGEIQ_GITHUB_APP_PRIVATE_KEY` | yes | none | GitHub App PEM private key |
+| `FORGEIQ_GITHUB_APP_PUBLISHER_LOGIN` | yes | none | App bot login, such as `forgeiq[bot]` |
+| `FORGEIQ_WORKER_LEASE_MS` | no | `120000` | Durable claim lease |
+| `FORGEIQ_WORKER_HEARTBEAT_MS` | no | lease / 3, minimum 1000 | In-process lease heartbeat cadence |
+| `FORGEIQ_WORKER_POLL_INTERVAL_MS` | no | `1000` | Delay after an idle or completed claim |
+| `FORGEIQ_WORKER_RETRY_DELAY_MS` | no | `5000` | Delay passed to queue retries |
+| `FORGEIQ_WORKER_MAX_ATTEMPTS` | no | `5` | Maximum worker claim attempts |
+| `FORGEIQ_WORKER_MAX_FILES` | no | `10000` | Maximum pull-request files fetched for review |
+| `FORGEIQ_WORKER_MAX_INLINE_COMMENTS` | no | `50` | Maximum inline review comments |
+| `FORGEIQ_WORKER_CHECKOUT_TIMEOUT_MS` | no | `120000` | Isolated checkout timeout |
+| `FORGEIQ_WORKER_ID` | no | generated UUID | Stable or instance-specific worker identity |
+
+Each secret may also be supplied as a mounted file with an environment variable ending in `_FILE`.
+The worker applies the same migrations used by the webhook, with a transaction advisory lock. `SIGINT`
+and `SIGTERM` stop new claims, wait for an in-flight claim to finish, close the PostgreSQL pool, and exit.
+If shutdown interrupts processing, the existing lease and heartbeat semantics allow another worker to reclaim
+the job; fenced acknowledgements prevent stale workers from completing a replacement claim.
+
 Pool defaults are 10 connections, 30 seconds idle timeout, 10 seconds connection timeout and 30 seconds statement timeout. Size the pool for `2` connections per process plus the per-head advisory-lock connection used by each worker. Do not set a pool larger than the database's connection limit less reserve capacity for migrations, backups and operators.
 
 Set `FORGEIQ_POSTGRES_SSL=require` for TLS providers that use a publicly trusted certificate. For an organization that supplies a custom CA, set `FORGEIQ_POSTGRES_SSL=no-verify` only with the platform's private certificate policy and configure `rejectUnauthorized` as appropriate in the host; `no-verify` is not a production default.

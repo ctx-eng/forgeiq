@@ -20,6 +20,10 @@ unless `FORGEIQ_LIVE_GITHUB_SMOKE=1` and requires an approved account and explic
 GitHub App credentials.
 
 See [Production PostgreSQL and Queue Operations](docs/PRODUCTION-OPERATIONS.md) for provisioning, pool sizing, migration, lease, retry, backup, retention and replay procedures.
+The deployable GitHub review worker is available as `apps/worker/Dockerfile` and `forgeiq-github-review-worker`
+in `render.yaml`. It continuously claims PostgreSQL queue jobs, extends lease heartbeats, processes reviews,
+and shuts down cleanly on `SIGINT` or `SIGTERM`. Configure the worker and webhook secret variables described
+in [Production PostgreSQL and Queue Operations](docs/PRODUCTION-OPERATIONS.md).
 
 ## v0.2.1 — AI Model Integration & Review Intelligence (historical)
 
