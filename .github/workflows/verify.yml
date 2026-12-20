@@ -17,12 +17,16 @@ concurrency:
 
 jobs:
   verify:
-    name: Typecheck, test and build
+    name: PostgreSQL ${{ matrix.postgres-major }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres-major: [16, 17]
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres-major }}
         env:
           POSTGRES_USER: forgeiq
           POSTGRES_PASSWORD: forgeiq
@@ -55,3 +59,12 @@ jobs:
 
       - name: Verify workspace
         run: pnpm verify
+
+      - name: Repeat PostgreSQL acceptance suite
+        env:
+          FORGEIQ_POSTGRES_ACCEPTANCE_REPETITIONS: "10"
+        run: |
+          for run in $(seq 1 "$FORGEIQ_POSTGRES_ACCEPTANCE_REPETITIONS"); do
+            echo "PostgreSQL acceptance repetition ${run}/${FORGEIQ_POSTGRES_ACCEPTANCE_REPETITIONS}"
+            pnpm --filter @forgeiq/github test:postgres
+          done
