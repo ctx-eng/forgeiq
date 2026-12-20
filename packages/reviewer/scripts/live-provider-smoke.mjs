@@ -1,8 +1,12 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
+import { resolve } from "node:path";
 import {
   OpenAICompatibleReviewProvider,
   calculateQualityMetrics,
-  formatQualityReport
+  evaluateQualityGate,
+  formatQualityReport,
+  redactSecretsFromSource,
+  RELEASE_QUALITY_THRESHOLDS
 } from "../dist/index.js";
 
 if (process.env.FORGEIQ_LIVE_SMOKE !== "1") {
@@ -19,15 +23,69 @@ if (!account) throw new Error("FORGEIQ_LIVE_ACCOUNT is required and must name th
 if (!model) throw new Error("FORGEIQ_MODEL is required.");
 if (!apiKey) throw new Error(`Environment variable ${keyEnv} is not set.`);
 if (!fixturePath) throw new Error("FORGEIQ_LIVE_FIXTURE must point to a redacted external JSON fixture.");
+const structuredOutput = process.env.FORGEIQ_LIVE_STRUCTURED_OUTPUT === "json_object" ? "json_object" : "json_schema";
+const gateway = process.env.FORGEIQ_LIVE_GATEWAY?.trim() || "default-openai-compatible";
+const providerName = process.env.FORGEIQ_LIVE_PROVIDER?.trim() || "openai-compatible";
+
+const resolvedFixturePath = resolve(fixturePath);
+const repoRootPath = await realpath(resolve(new URL("../../../", import.meta.url).pathname));
+let canonicalFixturePath;
+try {
+  canonicalFixturePath = await realpath(resolvedFixturePath);
+} catch {
+  throw new Error("FORGEIQ_LIVE_FIXTURE could not be resolved.");
+}
+if (canonicalFixturePath === repoRootPath || canonicalFixturePath.startsWith(`${repoRootPath}/`)) {
+  throw new Error("FORGEIQ_LIVE_FIXTURE must be outside the repository.");
+}
+
+const parseThreshold = (name, fallback) => {
+  if (process.env[name] === undefined) return fallback;
+  if (process.env[name].trim() === "") throw new Error(`${name} must not be empty.`);
+  const value = Number(process.env[name]);
+  if (!Number.isFinite(value)) throw new Error(`${name} must be a finite number.`);
+  return value;
+};
+const thresholds = {
+  minimumPrecision: parseThreshold("FORGEIQ_MIN_LIVE_PRECISION", RELEASE_QUALITY_THRESHOLDS.minimumPrecision),
+  minimumRecall: parseThreshold("FORGEIQ_MIN_LIVE_RECALL", RELEASE_QUALITY_THRESHOLDS.minimumRecall),
+  maximumFalsePositives: parseThreshold("FORGEIQ_MAX_LIVE_FALSE_POSITIVES", RELEASE_QUALITY_THRESHOLDS.maximumFalsePositives)
+};
 
 let fixture;
 try {
-  fixture = JSON.parse(await readFile(fixturePath, "utf8"));
+  fixture = JSON.parse(await readFile(canonicalFixturePath, "utf8"));
 } catch {
   throw new Error("FORGEIQ_LIVE_FIXTURE could not be read or parsed.");
 }
-if (!Array.isArray(fixture.cases) || !fixture.cases.every((entry) => typeof entry.source === "string" && typeof entry.specialist === "string")) {
-  throw new Error("Fixture must contain a cases array with source and specialist fields.");
+const specialists = new Set(["security", "correctness", "reliability", "performance", "testing"]);
+if (!fixture || typeof fixture !== "object" || !Array.isArray(fixture.cases)) {
+  throw new Error("Fixture must contain a cases array.");
+}
+const fixtureIds = new Set();
+for (const entry of fixture.cases) {
+  if (!entry || typeof entry !== "object" ||
+      typeof entry.id !== "string" ||
+      entry.id.trim() === "" ||
+      typeof entry.source !== "string" ||
+      typeof entry.specialist !== "string" ||
+      !specialists.has(entry.specialist) ||
+      !Array.isArray(entry.expectedFindings) ||
+      (entry.falsePositiveLabels !== undefined && !Array.isArray(entry.falsePositiveLabels))) {
+    throw new Error("Fixture cases must include id, source, specialist, and expectedFindings/falsePositiveLabels arrays.");
+  }
+  if (fixtureIds.has(entry.id)) throw new Error("Fixture case IDs must be unique.");
+  fixtureIds.add(entry.id);
+  for (const finding of [...entry.expectedFindings, ...(entry.falsePositiveLabels ?? [])]) {
+    if (!finding || typeof finding !== "object" || typeof finding.category !== "string") {
+      throw new Error("Fixture findings must include a category.");
+    }
+  }
+}
+for (const specialist of specialists) {
+  if (!fixture.cases.some((entry) => entry.specialist === specialist)) {
+    throw new Error(`Fixture must contain at least one case for specialist=${specialist}.`);
+  }
 }
 
 const provider = new OpenAICompatibleReviewProvider({
@@ -37,7 +95,7 @@ const provider = new OpenAICompatibleReviewProvider({
   timeoutMs: Number(process.env.FORGEIQ_LIVE_TIMEOUT_MS ?? "45000"),
   maxRetries: Number(process.env.FORGEIQ_LIVE_MAX_RETRIES ?? "0"),
   maxOutputTokens: Number(process.env.FORGEIQ_LIVE_MAX_OUTPUT_TOKENS ?? "2500"),
-  structuredOutput: process.env.FORGEIQ_LIVE_STRUCTURED_OUTPUT === "json_object" ? "json_object" : "json_schema"
+  structuredOutput
 });
 
 const reviewResults = [];
@@ -48,7 +106,7 @@ for (const entry of fixture.cases) {
     changedFiles: [{
       path: "redacted/sample.ts",
       changedRanges: [{ start: 1, end: 1 }],
-      source: entry.source,
+      source: redactSecretsFromSource(entry.source),
       relatedTests: [],
       importedBy: [],
       relatedContext: []
@@ -59,9 +117,14 @@ for (const entry of fixture.cases) {
   const findings = envelope && typeof envelope === "object" && Array.isArray(envelope.findings)
     ? envelope.findings
     : [];
-  reviewResults.push({ specialist: entry.specialist, findings });
+  reviewResults.push({ specialist: entry.specialist, caseId: entry.id, findings });
 }
 
 const result = calculateQualityMetrics(fixture.cases, reviewResults);
 process.stdout.write(`${formatQualityReport(result)}\n`);
-process.stdout.write(`provider=openai-compatible account=${account} model=${model} api_mode=chat_completions\n`);
+process.stdout.write(`provider=${providerName} gateway=${gateway} account=${account} model=${model} api_mode=chat_completions structured_output=${structuredOutput}\n`);
+
+const gate = evaluateQualityGate(result, thresholds);
+if (!gate.passed) {
+  throw new Error(`Live review quality gate failed:\n${gate.failures.join("\n")}`);
+}

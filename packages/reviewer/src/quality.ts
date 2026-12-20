@@ -34,7 +34,25 @@ export interface GoldenReviewResult {
 export interface SpecialistReviewResult {
   specialist: ReviewSpecialist;
   findings: unknown[];
+  caseId?: string;
 }
+
+export interface ReviewQualityThresholds {
+  minimumPrecision: number;
+  minimumRecall: number;
+  maximumFalsePositives: number;
+}
+
+export interface QualityGateResult {
+  passed: boolean;
+  failures: string[];
+}
+
+export const RELEASE_QUALITY_THRESHOLDS: Readonly<ReviewQualityThresholds> = Object.freeze({
+  minimumPrecision: 0.8,
+  minimumRecall: 0.8,
+  maximumFalsePositives: 1
+});
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -73,36 +91,79 @@ export function calculateQualityMetrics(
 
   for (const specialist of specialists) {
     const cases = corpus.filter((entry) => entry.specialist === specialist);
-    const actualFindings = reviewResults
+    const specialistResults = reviewResults
       .filter((entry) => entry.specialist === specialist)
+    const caseAware = specialistResults.some((entry) => typeof entry.caseId === "string");
+    const actualFindings = specialistResults
+      .filter((entry) => !caseAware || entry.caseId === undefined)
       .flatMap((entry) => entry.findings)
       .filter(record);
     let truePositives = 0;
     let falsePositives = 0;
     let falseNegatives = 0;
-    const unmatched = [...actualFindings];
 
-    for (const entry of cases) {
-      for (const expected of entry.expectedFindings) {
-        const matchIndex = unmatched.findIndex((actual) => findingMatches(expected, actual));
-        if (matchIndex >= 0) {
-          truePositives += 1;
-          unmatched.splice(matchIndex, 1);
-        } else {
-          falseNegatives += 1;
+    if (caseAware) {
+      const unmatchedCaseIds = new Set(specialistResults
+        .filter((entry) => typeof entry.caseId === "string")
+        .map((entry) => entry.caseId as string));
+      for (const entry of cases) {
+        const findings = specialistResults
+          .filter((result) => result.caseId === entry.id)
+          .flatMap((result) => result.findings)
+          .filter(record);
+        unmatchedCaseIds.delete(entry.id);
+        const unmatched = [...findings];
+
+        for (const expected of entry.expectedFindings) {
+          const matchIndex = unmatched.findIndex((actual) => findingMatches(expected, actual));
+          if (matchIndex >= 0) {
+            truePositives += 1;
+            unmatched.splice(matchIndex, 1);
+          } else {
+            falseNegatives += 1;
+          }
+        }
+
+        for (const falsePositive of entry.falsePositiveLabels ?? []) {
+          const matchIndex = unmatched.findIndex((actual) => findingMatches(falsePositive, actual));
+          if (matchIndex >= 0) {
+            falsePositives += 1;
+            unmatched.splice(matchIndex, 1);
+          }
+        }
+        falsePositives += unmatched.length;
+      }
+      for (const caseId of unmatchedCaseIds) {
+        falsePositives += specialistResults
+          .filter((result) => result.caseId === caseId)
+          .flatMap((result) => result.findings)
+          .filter(record).length;
+      }
+      falsePositives += actualFindings.length;
+    } else {
+      const unmatched = [...actualFindings];
+
+      for (const entry of cases) {
+        for (const expected of entry.expectedFindings) {
+          const matchIndex = unmatched.findIndex((actual) => findingMatches(expected, actual));
+          if (matchIndex >= 0) {
+            truePositives += 1;
+            unmatched.splice(matchIndex, 1);
+          } else {
+            falseNegatives += 1;
+          }
+        }
+
+        for (const falsePositive of entry.falsePositiveLabels ?? []) {
+          const matchIndex = unmatched.findIndex((actual) => findingMatches(falsePositive, actual));
+          if (matchIndex >= 0) {
+            falsePositives += 1;
+            unmatched.splice(matchIndex, 1);
+          }
         }
       }
-
-      for (const falsePositive of entry.falsePositiveLabels ?? []) {
-        const matchIndex = unmatched.findIndex((actual) => findingMatches(falsePositive, actual));
-        if (matchIndex >= 0) {
-          falsePositives += 1;
-          unmatched.splice(matchIndex, 1);
-        }
-      }
+      falsePositives += unmatched.length;
     }
-
-    falsePositives += unmatched.length;
     const metrics: QualityMetrics = {
       specialist,
       truePositives,
@@ -141,4 +202,38 @@ export function formatQualityReport(result: GoldenReviewResult): string {
     `aggregate: precision=${format(result.aggregate.precision)} recall=${format(result.aggregate.recall)} false_positives=${result.aggregate.falsePositives}`
   );
   return lines.join("\n");
+}
+
+export function evaluateQualityGate(
+  result: GoldenReviewResult,
+  thresholds: ReviewQualityThresholds = RELEASE_QUALITY_THRESHOLDS
+): QualityGateResult {
+  if (!Number.isFinite(thresholds.minimumPrecision) || thresholds.minimumPrecision < 0 || thresholds.minimumPrecision > 1 ||
+      !Number.isFinite(thresholds.minimumRecall) || thresholds.minimumRecall < 0 || thresholds.minimumRecall > 1 ||
+      !Number.isSafeInteger(thresholds.maximumFalsePositives) || thresholds.maximumFalsePositives < 0) {
+    throw new Error("Review quality thresholds must contain precision/recall rates from 0 to 1 and a non-negative integer false-positive limit.");
+  }
+
+  const failures: string[] = [];
+  for (const metric of result.categories) {
+    if (metric.precision === null || metric.precision < thresholds.minimumPrecision) {
+      failures.push(`${metric.specialist} precision is ${metric.precision === null ? "n/a" : `${(metric.precision * 100).toFixed(1)}%`} (minimum ${(thresholds.minimumPrecision * 100).toFixed(1)}%)`);
+    }
+    if (metric.recall === null || metric.recall < thresholds.minimumRecall) {
+      failures.push(`${metric.specialist} recall is ${metric.recall === null ? "n/a" : `${(metric.recall * 100).toFixed(1)}%`} (minimum ${(thresholds.minimumRecall * 100).toFixed(1)}%)`);
+    }
+    if (metric.falsePositives > thresholds.maximumFalsePositives) {
+      failures.push(`${metric.specialist} false positives are ${metric.falsePositives} (maximum ${thresholds.maximumFalsePositives})`);
+    }
+  }
+  if (result.aggregate.precision === null || result.aggregate.precision < thresholds.minimumPrecision) {
+    failures.push(`aggregate precision is ${result.aggregate.precision === null ? "n/a" : `${(result.aggregate.precision * 100).toFixed(1)}%`} (minimum ${(thresholds.minimumPrecision * 100).toFixed(1)}%)`);
+  }
+  if (result.aggregate.recall === null || result.aggregate.recall < thresholds.minimumRecall) {
+    failures.push(`aggregate recall is ${result.aggregate.recall === null ? "n/a" : `${(result.aggregate.recall * 100).toFixed(1)}%`} (minimum ${(thresholds.minimumRecall * 100).toFixed(1)}%)`);
+  }
+  if (result.aggregate.falsePositives > thresholds.maximumFalsePositives) {
+    failures.push(`aggregate false positives are ${result.aggregate.falsePositives} (maximum ${thresholds.maximumFalsePositives})`);
+  }
+  return { passed: failures.length === 0, failures };
 }
