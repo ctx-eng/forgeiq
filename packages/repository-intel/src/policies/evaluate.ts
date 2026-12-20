@@ -10,6 +10,7 @@ import type {
   ReviewSeverity
 } from "@forgeiq/contracts";
 import { globMatch } from "./glob.js";
+import { PostgresFindingsStore, JsonlFindingsStore, type FindingsStore, type StoredFinding } from "../findings-store.js";
 
 const SEVERITY_ORDER: ReviewSeverity[] = ["info", "low", "medium", "high", "critical"];
 
@@ -251,20 +252,120 @@ function evaluatePolicy(index: RepositoryIndex, policy: ArchitecturePolicy, now:
   return { violations, suppressed, warnings };
 }
 
-export function evaluateArchitecturePolicies(
+export interface EvaluatePoliciesOptions {
+  /** Optional findings store for persisting lifecycle states. If omitted, persistence is skipped. */
+  store?: FindingsStore;
+  /** Epoch ms snapshot for "now". Defaults to Date.now(). */
+  now?: number;
+  /** Paths that were scanned in this evaluation. Used to distinguish "fixed" from "unscanned". */
+  scannedPaths?: string[];
+}
+
+/** Accepts either EvaluatePoliciesOptions or a raw now number for backward compatibility. */
+type EvaluatePoliciesArg = EvaluatePoliciesOptions | number;
+
+export async function evaluateArchitecturePolicies(
   index: RepositoryIndex,
   document: ArchitecturePolicyDocument,
-  now: number = Date.now()
-): ArchitecturePolicyEvaluation {
+  arg: EvaluatePoliciesArg = {}
+): Promise<ArchitecturePolicyEvaluation> {
+  let store: FindingsStore | undefined;
+  let now: number;
+  let scannedPaths: string[] | undefined;
+
+  if (typeof arg === "number") {
+    now = arg;
+  } else {
+    store = arg.store;
+    now = arg.now ?? Date.now();
+    scannedPaths = arg.scannedPaths;
+  }
   const violations: PolicyViolation[] = [];
   const suppressed: PolicySuppression[] = [];
   const warnings: string[] = [];
+
   for (const policy of document.policies) {
     const result = evaluatePolicy(index, policy, now);
     violations.push(...result.violations);
     suppressed.push(...result.suppressed);
     warnings.push(...result.warnings);
+
+    // Persist findings if a store is provided
+    if (store) {
+      for (const violation of result.violations) {
+        await store.insert({
+          id: `finding_${violation.fingerprint}`,
+          fingerprint: violation.fingerprint,
+          policyId: violation.policyId,
+          ruleType: violation.ruleType,
+          severity: violation.severity,
+          status: "open",
+          evidence: violation.evidence,
+          path: violation.path,
+        });
+      }
+      for (const sup of result.suppressed) {
+        const suppressionRecord: Omit<StoredFinding, "lastSeen" | "createdAt"> = {
+          id: `suppression_${sup.fingerprint}`,
+          fingerprint: sup.fingerprint,
+          policyId: sup.policyId,
+          ruleType: "suppressed",
+          severity: "info",
+          status: "open",
+          evidence: sup.fingerprint,
+        };
+        if (sup.expires) suppressionRecord.expires = sup.expires;
+        await store.insert(suppressionRecord);
+      }
+    }
   }
+
+  // Reconcile stored findings against current evaluation results.
+  // This distinguishes "fixed" (scanned, no longer violating) from
+  // "unscanned" (not scanned, can't determine if fixed).
+  if (store && scannedPaths) {
+    const scannedPathSet = new Set(scannedPaths);
+    const currentViolationFingerprints = new Set(violations.map((v) => v.fingerprint));
+
+    // Find previously open findings across all policies.
+    const allOpenFindings: StoredFinding[] = [];
+    for (const policy of document.policies) {
+      const policyFindings = await store.findByPolicyAndStatus(policy.id, "open");
+      allOpenFindings.push(...policyFindings);
+    }
+
+    for (const finding of allOpenFindings) {
+      if (currentViolationFingerprints.has(finding.fingerprint)) continue; // still violating
+
+      // The violation is no longer present. Determine if it's truly fixed
+      // or just unscanned based on coverage signal.
+      if (finding.path && scannedPathSet.has(finding.path)) {
+        await store.updateStatus(finding.fingerprint, {
+          status: "fixed",
+          actor: "system",
+          resolvedAt: now,
+        });
+      }
+      // If path is not in scannedPaths, leave as "open" — we can't distinguish
+      // fixed from unscanned without coverage evidence.
+    }
+
+    // Findings that were fixed/regressed but now reappear → regressed
+    for (const policy of document.policies) {
+      const regressedCandidates = await store.findByPolicyAndStatus(policy.id, "fixed");
+      const regressedCandidates2 = await store.findByPolicyAndStatus(policy.id, "regressed");
+      const candidates = [...regressedCandidates, ...regressedCandidates2];
+      for (const finding of candidates) {
+        if (currentViolationFingerprints.has(finding.fingerprint)) {
+          await store.updateStatus(finding.fingerprint, {
+            status: "regressed",
+            actor: "system",
+          });
+        }
+      }
+    }
+  }
+
   return {
     evaluatedPolicies: document.policies.length,
     violations,

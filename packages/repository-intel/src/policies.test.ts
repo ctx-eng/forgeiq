@@ -77,8 +77,8 @@ test("forbidden-file-import reports concrete edges with stable fingerprints", as
         rule: { type: "forbidden-file-import", from: "packages/app/**", to: "packages/infra/**" }
       }]
     };
-    const first = evaluateArchitecturePolicies(index, document, Date.parse("2026-01-01T00:00:00Z"));
-    const second = evaluateArchitecturePolicies(index, document, Date.parse("2026-06-01T00:00:00Z"));
+    const first = await evaluateArchitecturePolicies(index, document, Date.parse("2026-01-01T00:00:00Z"));
+    const second = await evaluateArchitecturePolicies(index, document, Date.parse("2026-06-01T00:00:00Z"));
     assert.equal(first.violations.length, 1);
     const violation = first.violations[0]!;
     assert.equal(violation.policyId, "no-app-to-infra");
@@ -104,7 +104,7 @@ test("forbidden-package-dependency and dependency-cycle evaluate the workspace g
         { id: "no-package-cycles", severity: "medium", rule: { type: "dependency-cycle", scope: "packages" } }
       ]
     };
-    const result = evaluateArchitecturePolicies(index, document);
+    const result = await evaluateArchitecturePolicies(index, document);
     assert.equal(result.evaluatedPolicies, 2);
     const packageViolation = result.violations.find((item) => item.policyId === "no-app-dep-on-infra");
     assert.ok(packageViolation);
@@ -135,7 +135,7 @@ test("exemptions suppress violations and expired exemptions re-report them", asy
         ]
       }]
     };
-    const result = evaluateArchitecturePolicies(index, document, Date.parse("2026-01-01T00:00:00Z"));
+    const result = await evaluateArchitecturePolicies(index, document, Date.parse("2026-01-01T00:00:00Z"));
     // The expired edge exemption does not apply; the path exemption does.
     assert.equal(result.violations.length, 0);
     assert.equal(result.suppressed.length, 1);
@@ -150,7 +150,7 @@ test("exemptions suppress violations and expired exemptions re-report them", asy
         exemptions: [{ edge, actor: "neil", reason: "approved exception", expires: "2099-01-01" }]
       }]
     };
-    const active = evaluateArchitecturePolicies(index, activeDocument, Date.parse("2026-01-01T00:00:00Z"));
+    const active = await evaluateArchitecturePolicies(index, activeDocument, Date.parse("2026-01-01T00:00:00Z"));
     assert.equal(active.violations.length, 0);
     assert.equal(active.suppressed.length, 1);
     assert.equal(active.suppressed[0]!.expires, "2099-01-01");

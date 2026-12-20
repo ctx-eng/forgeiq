@@ -7,6 +7,7 @@ import { measureChangedLineCoverage, readCoverageReport, renderChangedLineCovera
 import { readGitChanges } from "@forgeiq/git";
 import { fetchGitHubPullRequest, renderGitHubPullRequestMarkdown } from "@forgeiq/github";
 import { createRepositoryContextReport, readArchitecturePolicyDocument, renderMarkdownReport, scanRepository } from "@forgeiq/repository-intel";
+import { PostgresFindingsStore, type FindingsStore } from "@forgeiq/repository-intel/findings-store.js";
 import {
   AnthropicReviewProvider,
   GeminiReviewProvider,
@@ -271,6 +272,28 @@ async function run(options: CliOptions): Promise<void> {
     cache: !options.noCache,
     ...(options.cacheDirectory ? { cacheDirectory: options.cacheDirectory } : {})
   });
+
+  // Initialize findings store for persistent lifecycle management
+  let findingsStore: FindingsStore | undefined;
+  if (process.env.FORGEIQ_FINDINGS_STORE === "postgres") {
+    const { Pool } = await import("pg");
+    const sslMode = (process.env.FORGEIQ_POSTGRES_SSL ?? "disable").toLowerCase();
+    const ssl =
+      sslMode === "require" || sslMode === "true"
+        ? { rejectUnauthorized: true }
+        : sslMode === "no-verify"
+          ? { rejectUnauthorized: false }
+          : false;
+    const pool = new Pool({
+      connectionString: process.env.FORGEIQ_POSTGRES_URL!,
+      ssl,
+    });
+    findingsStore = new PostgresFindingsStore(pool);
+  } else if (process.env.FORGEIQ_FINDINGS_STORE === "jsonl") {
+    findingsStore = new (await import("@forgeiq/repository-intel/findings-store.js")).JsonlFindingsStore(
+      "./findings.jsonl"
+    );
+  }
   const effectiveChanges = changes ?? emptyChangeSet(index.root);
   const provider = options.ai
     ? (() => {

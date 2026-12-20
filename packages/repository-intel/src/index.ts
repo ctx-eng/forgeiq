@@ -24,3 +24,5 @@ export {
   parseArchitecturePolicyDocument,
   readArchitecturePolicyDocument
 } from "./policies/index.js";
+export type { FindingsStore, StoredFinding, FindingStatus } from "./findings-store.js";
+export { JsonlFindingsStore } from "./findings-store.js";
