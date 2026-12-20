@@ -1,0 +1,59 @@
+groups:
+  - name: forgeiq-review-operations
+    rules:
+      - alert: ForgeIQWebhookUnavailable
+        expr: up{job="forgeiq-webhook"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: ForgeIQ webhook receiver is unreachable
+          description: Check the service deployment, /healthz probe, and recent application errors.
+      - alert: ForgeIQPostgresNotReady
+        expr: forgeiq_database_ready == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: ForgeIQ webhook cannot reach PostgreSQL
+          description: Check PostgreSQL availability, connection limits, TLS, and the application's secret-manager reference.
+      - alert: ForgeIQWorkerLivenessMissing
+        expr: forgeiq_review_workers_active == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: No ForgeIQ review workers are reporting liveness
+          description: Check worker supervision, database access, and migration 003 before restarting workers.
+      - alert: ForgeIQQueueBacklog
+        expr: forgeiq_review_queue_oldest_queued_age_seconds > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ForgeIQ review queue is falling behind
+          description: Inspect active worker count, PostgreSQL capacity, and upstream GitHub/API failures.
+      - alert: ForgeIQExpiredLeases
+        expr: forgeiq_review_queue_expired_leases > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: ForgeIQ has expired worker leases
+          description: Inspect worker restarts, heartbeat errors, and PostgreSQL latency; reclaimed jobs may be running again.
+      - alert: ForgeIQDeadLettersPresent
+        expr: forgeiq_review_queue_depth{state="dead_letter"} > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: ForgeIQ review jobs are dead-lettered
+          description: Inspect bounded dead-letter metadata and failure codes, fix the root cause, then explicitly approve replay.
+      - alert: ForgeIQLeaseLossSpike
+        expr: increase(forgeiq_events_total{event="lease_lost"}[10m]) > 3
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: ForgeIQ worker lease losses are increasing
+          description: Check PostgreSQL latency, lease duration, heartbeat cadence, and worker shutdown behavior.

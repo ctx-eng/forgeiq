@@ -104,6 +104,71 @@ test("rejects oversized and malformed bodies", async () => {
     queue: { enqueue: async () => ({ accepted: true }) },
     maxBodyBytes: 32
   });
+
+  test("exposes database readiness and aggregate Prometheus metrics without request payloads", async () => {
+    const originalLog = console.log;
+    const logLines: string[] = [];
+    console.log = (...args: unknown[]) => { logLines.push(args.join(" ")); };
+    const queue: WebhookQueue = {
+      enqueue: async () => ({ accepted: true }),
+      checkHealth: async () => {},
+      getOperationalSnapshot: async () => ({
+        queued: 3,
+        leased: 1,
+        expiredLeases: 0,
+        deadLetters: 2,
+        oldestQueuedAgeSeconds: 8,
+        activeWorkers: 1,
+        eventCounts: [
+          { event: "webhook_queued", outcome: "", count: 12 },
+          { event: "review_outcome", outcome: "published_stale", count: 2 }
+        ]
+      })
+    };
+    try {
+      await withServer(queue, async (baseUrl) => {
+        const body = JSON.stringify({ ...payload, privateText: "source-secret-do-not-export" });
+        const response = await fetch(baseUrl + "/webhooks/github", {
+          method: "POST",
+          headers: signedHeaders(body),
+          body
+        });
+        assert.equal(response.status, 202);
+
+        const ready = await fetch(baseUrl + "/readyz");
+        assert.equal(ready.status, 200);
+        const metrics = await fetch(baseUrl + "/metrics");
+        assert.equal(metrics.status, 200);
+        const text = await metrics.text();
+        assert.match(text, /forgeiq_events_total\{event="webhook_queued"\} 12/);
+        assert.match(text, /forgeiq_review_publish_outcomes_total\{outcome="published_stale"\} 2/);
+        assert.match(text, /forgeiq_review_queue_depth\{state="dead_letter"\} 2/);
+        assert.match(text, /forgeiq_review_workers_active 1/);
+        assert.equal(text.includes("source-secret-do-not-export"), false);
+        assert.equal(text.includes("test-webhook-secret"), false);
+      });
+    } finally {
+      console.log = originalLog;
+    }
+    assert.equal(logLines.join("\n").includes("source-secret-do-not-export"), false);
+    assert.equal(logLines.join("\n").includes("test-webhook-secret"), false);
+  });
+
+  test("reports PostgreSQL failure as not ready while keeping liveness successful", async () => {
+    const queue: WebhookQueue = {
+      enqueue: async () => ({ accepted: true }),
+      checkHealth: async () => { throw new Error("database credentials must not be exposed"); }
+    };
+    await withServer(queue, async (baseUrl) => {
+      assert.equal((await fetch(baseUrl + "/healthz")).status, 200);
+      const ready = await fetch(baseUrl + "/readyz");
+      assert.equal(ready.status, 503);
+      assert.equal(await ready.text(), JSON.stringify({ status: "not_ready" }));
+      const metrics = await fetch(baseUrl + "/metrics");
+      assert.equal(metrics.status, 200);
+      assert.match(await metrics.text(), /forgeiq_database_ready 0/);
+    });
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
   try {

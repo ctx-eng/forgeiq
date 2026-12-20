@@ -5,12 +5,20 @@ import type {
   RetryGitHubReviewJobOptions
 } from "./queue.js";
 import type { GitHubPullRequestReviewJob } from "./worker.js";
+import {
+  correlationForJob,
+  observeSafely,
+  type GitHubReviewObservation,
+  type GitHubReviewObserver
+} from "./observability.js";
 
 /**
  * Structural queue contract used by the worker runner.
  * `withReviewHeadLock` serializes all processing for one repository/pull-request/head combination.
  */
 export interface GitHubReviewWorkerQueue {
+  heartbeatWorker?(workerId: string): Promise<void>;
+  recordObservation?(event: string, outcome?: string): Promise<void>;
   claim(
     workerId: string,
     options?: ClaimGitHubReviewJobOptions
@@ -59,6 +67,7 @@ export interface RunGitHubReviewWorkerOnceOptions {
   maxAttempts?: number;
   /** Fixed code or exception-to-code mapper. Defaults to WORKER_FAILURE. */
   failureCode?: GitHubReviewFailureCode | ((error: unknown) => GitHubReviewFailureCode);
+  observer?: GitHubReviewObserver;
 }
 
 export type RunGitHubReviewWorkerOnceResult =
@@ -115,13 +124,30 @@ export async function runGitHubReviewWorkerOnce(
   );
   const maxAttempts = options.maxAttempts ?? options.claimOptions?.maxAttempts ?? 5;
   const retryDelayMs = options.retryDelayMs ?? 5_000;
+  const observe = (observation: GitHubReviewObservation): void => {
+    observeSafely(options.observer, observation);
+    try {
+      void options.queue.recordObservation?.(observation.type, observation.outcome).catch(() => {});
+    } catch {
+      // Persistence of telemetry is best-effort and must not affect processing.
+    }
+  };
 
+  await options.queue.heartbeatWorker?.(options.workerId);
+  observe({ type: "worker_heartbeat", workerId: options.workerId });
   const claimed = await options.queue.claim(options.workerId, {
     ...options.claimOptions,
     leaseMs,
     maxAttempts
   });
   if (!claimed) return { status: "idle" };
+  const correlation = correlationForJob(claimed.job);
+  observe({
+    type: "job_claimed",
+    correlation,
+    workerId: options.workerId,
+    attempt: claimed.attempts
+  });
 
   const controller = new AbortController();
   let leaseLost = false;
@@ -155,6 +181,7 @@ export async function runGitHubReviewWorkerOnce(
     leaseLost = true;
     stopHeartbeat();
     controller.abort(leaseLostError());
+    observe({ type: "lease_lost", correlation, workerId: options.workerId });
   };
 
   const heartbeat = async (): Promise<void> => {
@@ -166,6 +193,7 @@ export async function runGitHubReviewWorkerOnce(
         leaseMs
       );
       if (!owned) markLeaseLost();
+      else observe({ type: "job_heartbeat", correlation, workerId: options.workerId });
     } catch {
       // A failed heartbeat means ownership cannot be proven. Fail closed rather than risk
       // acknowledging or retrying a lease that may already belong to another worker.
@@ -225,6 +253,16 @@ export async function runGitHubReviewWorkerOnce(
       }));
       const processed = await Promise.race([processing, leaseLoss]);
       if (leaseLost) throw leaseLostError();
+      if (typeof processed === "object" && processed !== null) {
+        const result = processed as { status?: unknown; publication?: { status?: unknown } };
+        const publicationStatus = result.publication?.status;
+        const outcome = typeof publicationStatus === "string"
+          ? publicationStatus
+          : result.status === "stale" || result.status === "closed" || result.status === "draft"
+            ? result.status
+            : undefined;
+        if (outcome) observe({ type: "review_outcome", correlation, outcome });
+      }
       return processed;
     });
 
@@ -239,6 +277,12 @@ export async function runGitHubReviewWorkerOnce(
       markLeaseLost();
       throw leaseLostError();
     }
+    observe({
+      type: "job_acknowledged",
+      correlation,
+      workerId: options.workerId,
+      attempt: claimed.attempts
+    });
     return { status: "completed", claim: claimed, result };
   } catch (error) {
     if (leaseLost || error instanceof GitHubReviewLeaseLostError) {
@@ -254,7 +298,17 @@ export async function runGitHubReviewWorkerOnce(
       resolveFailureCode(options.failureCode, error),
       { maxAttempts, delayMs: retryDelayMs }
     );
-    if (retry === "lease_lost" || leaseLost) throw leaseLostError();
+    if (retry === "lease_lost") {
+      markLeaseLost();
+      throw leaseLostError();
+    }
+    if (leaseLost) throw leaseLostError();
+    observe({
+      type: retry === "dead_letter" ? "job_dead_lettered" : "job_retried",
+      correlation,
+      workerId: options.workerId,
+      attempt: claimed.attempts
+    });
     return { status: "retried", claim: claimed, retry };
   } finally {
     await settleHeartbeat();

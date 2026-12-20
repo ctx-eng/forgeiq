@@ -1,0 +1,59 @@
+{
+  "title": "ForgeIQ Review Operations",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Queue depth by state",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "forgeiq_review_queue_depth", "legendFormat": "{{state}}", "refId": "A" }],
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }
+    },
+    {
+      "id": 2,
+      "title": "Oldest queued age (seconds)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "forgeiq_review_queue_oldest_queued_age_seconds", "legendFormat": "age", "refId": "A" }],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }
+    },
+    {
+      "id": 3,
+      "title": "Worker liveness and expired leases",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "forgeiq_review_workers_active", "legendFormat": "active workers", "refId": "A" },
+        { "expr": "forgeiq_review_queue_expired_leases", "legendFormat": "expired leases", "refId": "B" }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 }
+    },
+    {
+      "id": 4,
+      "title": "Webhook and worker events / minute",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "sum by (event) (rate(forgeiq_events_total[5m])) * 60", "legendFormat": "{{event}}", "refId": "A" }],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 }
+    },
+    {
+      "id": 5,
+      "title": "Review publication outcomes / hour",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "sum by (outcome) (increase(forgeiq_review_publish_outcomes_total[1h]))", "legendFormat": "{{outcome}}", "refId": "A" }],
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 }
+    },
+    {
+      "id": 6,
+      "title": "PostgreSQL readiness",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "forgeiq_database_ready", "legendFormat": "ready (1) / unavailable (0)", "refId": "A" }],
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 24 }
+    }
+  ]
+}

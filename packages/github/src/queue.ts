@@ -90,6 +90,16 @@ export interface DeadLetteredGitHubReviewJob {
   invalidPayload?: boolean;
 }
 
+export interface GitHubReviewQueueOperationalSnapshot {
+  queued: number;
+  leased: number;
+  expiredLeases: number;
+  deadLetters: number;
+  oldestQueuedAgeSeconds: number;
+  activeWorkers: number;
+  eventCounts: Array<{ event: string; outcome: string; count: number }>;
+}
+
 interface QueueJobRow extends Record<string, unknown> {
   id: string | number;
   delivery_id: string;
@@ -275,6 +285,21 @@ function validateDelayMs(value: number): number {
   return value;
 }
 
+async function incrementOperationalObservation(
+  client: PgConnectionLike,
+  event: string,
+  outcome = "",
+  amount = 1
+): Promise<void> {
+  await client.query(
+    `INSERT INTO forgeiq_github_review_observations (event_name, outcome, value)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (event_name, outcome)
+     DO UPDATE SET value = forgeiq_github_review_observations.value + EXCLUDED.value`,
+    [event, outcome, amount]
+  );
+}
+
 function validateFailureCode(value: string): GitHubReviewFailureCode {
   if (!GITHUB_REVIEW_FAILURE_CODE_SET.has(value)) {
     throw new GitHubReviewQueueError(
@@ -318,6 +343,89 @@ async function withTransaction<T>(pool: PgPoolLike, action: (client: PgConnectio
 export class PostgresGitHubReviewQueue {
   constructor(private readonly pool: PgPoolLike) {}
 
+  async checkHealth(): Promise<void> {
+    await withClient(this.pool, async (client) => {
+      await client.query("SELECT 1");
+    });
+  }
+
+  async heartbeatWorker(workerIdInput: string): Promise<void> {
+    const workerId = validateWorkerId(workerIdInput);
+    await withClient(this.pool, async (client) => {
+      await client.query(
+        "DELETE FROM forgeiq_github_review_workers WHERE last_seen_at < clock_timestamp() - interval '7 days'"
+      );
+      await client.query(
+        `INSERT INTO forgeiq_github_review_workers (worker_id, last_seen_at)
+         VALUES ($1, clock_timestamp())
+         ON CONFLICT (worker_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at`,
+        [workerId]
+      );
+    });
+  }
+
+  async getOperationalSnapshot(workerHeartbeatWindowSeconds = 90): Promise<GitHubReviewQueueOperationalSnapshot> {
+    if (!Number.isSafeInteger(workerHeartbeatWindowSeconds) || workerHeartbeatWindowSeconds < 10
+      || workerHeartbeatWindowSeconds > 3600) {
+      throw new GitHubReviewQueueError("worker heartbeat window must be between 10 and 3600 seconds.");
+    }
+    return withClient(this.pool, async (client) => {
+      const result = await client.query<Record<string, unknown>>(
+        `SELECT
+           count(*) FILTER (WHERE state = 'queued') AS queued,
+           count(*) FILTER (WHERE state = 'leased') AS leased,
+           count(*) FILTER (WHERE state = 'leased' AND locked_until <= clock_timestamp()) AS expired_leases,
+           count(*) FILTER (WHERE state = 'dead_letter') AS dead_letters,
+           COALESCE(extract(epoch FROM clock_timestamp() - min(created_at)
+             FILTER (WHERE state = 'queued')), 0) AS oldest_queued_age_seconds,
+           (SELECT count(*) FROM forgeiq_github_review_workers
+             WHERE last_seen_at > clock_timestamp() - ($1 * interval '1 second')) AS active_workers
+         FROM forgeiq_github_review_jobs`,
+        [workerHeartbeatWindowSeconds]
+      );
+      const row = result.rows[0] ?? {};
+      const numeric = (name: string): number => {
+        const value = Number(row[name] ?? 0);
+        return Number.isFinite(value) && value >= 0 ? value : 0;
+      };
+      const eventCounts = await client.query<Record<string, unknown>>(
+        "SELECT event_name, outcome, value FROM forgeiq_github_review_observations"
+      );
+      return {
+        queued: numeric("queued"),
+        leased: numeric("leased"),
+        expiredLeases: numeric("expired_leases"),
+        deadLetters: numeric("dead_letters"),
+        oldestQueuedAgeSeconds: numeric("oldest_queued_age_seconds"),
+        activeWorkers: numeric("active_workers"),
+        eventCounts: eventCounts.rows.map((item) => ({
+          event: typeof item.event_name === "string" ? item.event_name : "unknown",
+          outcome: typeof item.outcome === "string" ? item.outcome : "",
+          count: Number.isFinite(Number(item.value)) ? Number(item.value) : 0
+        }))
+      };
+    });
+  }
+
+  async recordObservation(event: string, outcome?: string): Promise<void> {
+    const allowedEvents = new Set([
+      "webhook_received", "webhook_queued", "webhook_duplicate", "webhook_ignored", "webhook_rejected",
+      "worker_heartbeat", "job_claimed", "job_heartbeat", "job_acknowledged", "job_retried",
+      "job_dead_lettered", "lease_lost", "review_outcome"
+    ]);
+    const allowedOutcomes = new Set([
+      "", "published", "duplicate", "stale", "published_stale", "published_freshness_unknown",
+      "closed", "draft", "queued", "dead_letter", "ignored", "rejected"
+    ]);
+    const normalizedOutcome = outcome ?? "";
+    if (!allowedEvents.has(event) || !allowedOutcomes.has(normalizedOutcome)) {
+      throw new GitHubReviewQueueError("Unsupported operational observation.");
+    }
+    await withClient(this.pool, async (client) => {
+      await incrementOperationalObservation(client, event, normalizedOutcome);
+    });
+  }
+
   /** Inserts the delivery inbox row and queue row in one transaction. */
   async enqueue(jobInput: GitHubPullRequestReviewJob): Promise<{ accepted: boolean }> {
     const job = normalizeJob(jobInput);
@@ -350,7 +458,7 @@ export class PostgresGitHubReviewQueue {
     const maxAttempts = validateMaxAttempts(options.maxAttempts ?? 5);
 
     return withTransaction(this.pool, async (client) => {
-      await client.query(
+      const exhausted = await client.query<{ id: string }>(
         `UPDATE forgeiq_github_review_jobs
          SET state = 'dead_letter',
              locked_by = NULL,
@@ -361,9 +469,13 @@ export class PostgresGitHubReviewQueue {
              updated_at = clock_timestamp()
          WHERE state = 'leased'
            AND locked_until <= clock_timestamp()
-           AND attempts >= $1`,
+           AND attempts >= $1
+         RETURNING id`,
         [maxAttempts]
       );
+      if (exhausted.rows.length > 0) {
+        await incrementOperationalObservation(client, "job_dead_lettered", "dead_letter", exhausted.rows.length);
+      }
 
       for (;;) {
         const candidates = await client.query<QueueJobRow>(
@@ -392,7 +504,7 @@ export class PostgresGitHubReviewQueue {
         if (!parsed) {
           // Keep a malformed row from blocking every later job. Dead-letter it inside the
           // same transaction, commit that transition, and continue with the next candidate.
-          await client.query(
+          const deadLetter = await client.query<{ id: string }>(
             `UPDATE forgeiq_github_review_jobs
              SET state = 'dead_letter',
                  locked_by = NULL,
@@ -401,9 +513,13 @@ export class PostgresGitHubReviewQueue {
                  last_error_code = 'INVALID_JOB',
                  dead_lettered_at = clock_timestamp(),
                  updated_at = clock_timestamp()
-             WHERE id = $1 AND state IN ('queued', 'leased')`,
+             WHERE id = $1 AND state IN ('queued', 'leased')
+             RETURNING id`,
             [candidate.id]
           );
+          if (deadLetter.rows.length > 0) {
+            await incrementOperationalObservation(client, "job_dead_lettered", "dead_letter");
+          }
           continue;
         }
 

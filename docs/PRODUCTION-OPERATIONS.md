@@ -29,6 +29,8 @@ psql "$FORGEIQ_POSTGRES_URL" -v ON_ERROR_STOP=1 \
   -f packages/github/migrations/001_github_review_queue.sql
 psql "$FORGEIQ_POSTGRES_URL" -v ON_ERROR_STOP=1 \
   -f packages/github/migrations/002_github_review_queue_fencing.sql
+psql "$FORGEIQ_POSTGRES_URL" -v ON_ERROR_STOP=1 \
+  -f packages/github/migrations/003_github_review_worker_heartbeats.sql
 ```
 
 Rules:
@@ -36,7 +38,7 @@ Rules:
 1. Take and verify a backup before applying an unfamiliar migration.
 2. Run migrations with `ON_ERROR_STOP=1`; neither migration is destructive.
 3. Apply `001` before `002`.
-4. Re-running both is safe because the migration SQL is idempotent.
+4. Re-running all migrations is safe because the migration SQL is idempotent.
 5. Migrations require PostgreSQL 16. The webhook startup runner uses a transaction-level advisory lock so concurrent instances cannot race migration setup.
 6. Before rollout, apply to a copy of production and run the PostgreSQL integration suite against it.
 
@@ -137,6 +139,21 @@ SELECT to_regclass('forgeiq_github_review_jobs');
 Test a clean claim and a harmless duplicate delivery against the restored database before allowing GitHub traffic.
 
 ## Incident signals
+
+The webhook service exposes `GET /healthz` (process liveness), `GET /readyz` (PostgreSQL readiness), and
+`GET /metrics` (Prometheus text format). Scrape `/metrics` and probe `/readyz` separately. Worker hosts
+call `queue.heartbeatWorker(workerId)` on each `runGitHubReviewWorkerOnce` cycle; the shared database
+reports workers seen in the last 90 seconds. Pass an observer to the runner and intake helper to export
+lifecycle counters and structured logs. Observer events contain only delivery ID, installation ID,
+repository, PR number, worker ID, attempt and fixed outcome names; do not attach request/job bodies,
+exception messages, token material, private keys or secret values. Delivery IDs are log correlation
+fields, not metric labels, to avoid unbounded metric cardinality.
+
+Import `observability/grafana-dashboard.json` and configure `observability/prometheus-alerts.yml`.
+Restrict `/metrics` to the monitoring network. The supplied alert rules cover webhook unavailability,
+PostgreSQL readiness, missing worker heartbeats, queue age, expired leases, dead letters and lease-loss
+spikes. Review outcome counters distinguish `published`, `published_stale`,
+`published_freshness_unknown`, `stale`, `duplicate`, `closed` and `draft`.
 
 Alert on:
 

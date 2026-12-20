@@ -44,7 +44,7 @@ Installation access tokens are created for individual jobs and remain only in pr
 5. Implement `enqueue` using a durable unique constraint on the GitHub delivery ID. Prefer one database transaction that writes the inbox/deduplication row and an outbox job. Return `{ accepted: false }` for an already-recorded delivery.
 6. Acknowledge the webhook only after the transaction has committed. If persistence fails, return a retryable HTTP error so GitHub can redeliver it.
 
-The queue job stores the normalized event and delivery ID only. Do not put the App private key or installation token in the message. v0.2.3 includes `PostgresGitHubReviewQueue`; apply `packages/github/migrations/001_github_review_queue.sql` and `packages/github/migrations/002_github_review_queue_fencing.sql`, then pass `enqueue: (job) => queue.enqueue(job)` to the webhook intake helper. The adapter stores the delivery inbox row and job atomically.
+The queue job stores the normalized event and delivery ID only. Do not put the App private key or installation token in the message. Apply migrations `001`, `002` and `003` in order, then pass `enqueue: (job) => queue.enqueue(job)` to the webhook intake helper. The adapter stores the delivery inbox row and job atomically.
 
 ## Worker integration
 
@@ -134,10 +134,12 @@ FORGEIQ_GITHUB_WEBHOOK_SECRET="<GitHub webhook secret>" \
 pnpm --filter @forgeiq/webhook start
 ```
 
-The receiver applies both queue migrations at startup, reads the exact raw request body, verifies `x-hub-signature-256`, and exposes:
+The receiver applies the queue and worker-heartbeat migrations at startup, reads the exact raw request body, verifies `x-hub-signature-256`, and exposes:
 
 - `POST /webhooks/github` for GitHub pull-request deliveries.
 - `GET /healthz` for platform health checks.
+- `GET /readyz` for PostgreSQL readiness checks.
+- `GET /metrics` for Prometheus queue, worker and webhook lifecycle metrics.
 - `202` for queued and duplicate deliveries.
 - `400` for malformed payloads.
 - `401` for invalid signatures.
@@ -145,6 +147,13 @@ The receiver applies both queue migrations at startup, reads the exact raw reque
 - `503` with `Retry-After: 5` when PostgreSQL persistence fails.
 
 For a platform-managed TLS deployment, terminate TLS at the platform load balancer and keep the container on HTTP. Render's `render.yaml` provisions the PostgreSQL database and HTTPS web service. Set `FORGEIQ_GITHUB_WEBHOOK_SECRET` as a secret in the Render dashboard before the first deployment.
+
+Worker hosts should pass an observer to `runGitHubReviewWorkerOnce` and call that method on every
+polling cycle; this updates the shared PostgreSQL worker liveness record and emits claim, heartbeat,
+lease-loss, retry, dead-letter, review-outcome and acknowledgement observations. Export these fixed
+events to the same metrics/log backend as the receiver. Lifecycle logs include delivery, installation,
+repository and PR correlation only; never log webhook bodies, review/source content, credentials, or
+exception messages. See `docs/PRODUCTION-OPERATIONS.md` for the dashboard and alert rules.
 
 The app can also terminate TLS directly when both certificate files are available:
 
