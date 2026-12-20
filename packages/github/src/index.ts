@@ -6,6 +6,20 @@ export type { FetchGitHubPullRequestOptions, GitHubFetch } from "./pull-request.
 export { createGitHubAppJwt, createGitHubInstallationToken, GitHubAppAuthError } from "./app-auth.js";
 export type { CreateGitHubInstallationTokenOptions, GitHubInstallationToken, GitHubTokenFetch } from "./app-auth.js";
 
+export {
+  EnvironmentSecretManager,
+  GITHUB_APP_SECRET_NAMES,
+  loadGitHubAppCredentials,
+  SecretManagerError
+} from "./secret-manager.js";
+export type {
+  GitHubAppCredentials,
+  SecretAccessAudit,
+  SecretAccessOperation,
+  SecretManager,
+  EnvironmentSecretManagerOptions
+} from "./secret-manager.js";
+
 export { mapReviewFindingsToGitHubComments, publishGitHubPullRequestReview, GitHubReviewPublishError } from "./review-publisher.js";
 export type {
   GitHubAutomatedReviewEvent,

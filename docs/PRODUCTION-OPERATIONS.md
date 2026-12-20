@@ -12,7 +12,9 @@ Create a private PostgreSQL database with:
 - A dedicated least-privilege application role with `CONNECT`, table `SELECT/INSERT/UPDATE/DELETE`, and `USAGE/SELECT` for the identity sequence.
 - Database, pool and migration credentials injected through the secret manager; never in queue payloads or source.
 
-For Render, `render.yaml` provisions `forgeiq-postgres` and the `forgeiq-github-webhook` service. Set `FORGEIQ_GITHUB_WEBHOOK_SECRET` before deploying. The database and service pool settings are deliberately configurable through environment variables.
+For Render, `render.yaml` provisions `forgeiq-postgres` and the `forgeiq-github-webhook` service. Configure `FORGEIQ_GITHUB_WEBHOOK_SECRET` in the Render dashboard as a secret environment variable before deploying. When review workers are deployed, configure `FORGEIQ_GITHUB_APP_ID` and `FORGEIQ_GITHUB_APP_PRIVATE_KEY` through the same secret-policy mechanism. The database and service pool settings are deliberately configurable through environment variables.
+
+The webhook and worker process must load credentials through `SecretManager` implementations from `@forgeiq/github`. `EnvironmentSecretManager` supports both secret environment variables and mounted secret files by appending `_FILE` to a secret name, for example `FORGEIQ_GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/github-app-private-key`. Direct environment variables are suitable only for host environments that provision them from a secret manager; source files and repository configuration must never contain credential values.
 
 Pool defaults are 10 connections, 30 seconds idle timeout, 10 seconds connection timeout and 30 seconds statement timeout. Size the pool for `2` connections per process plus the per-head advisory-lock connection used by each worker. Do not set a pool larger than the database's connection limit less reserve capacity for migrations, backups and operators.
 
