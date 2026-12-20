@@ -14,6 +14,11 @@ Build status: [v0.2.4 verification report](docs/BUILD-STATUS-0.2.4.md)
 
 The v0.2.4 implementation includes real PostgreSQL integration coverage for concurrent delivery deduplication, worker claims, lease recovery, fencing, same-head serialization, lease-loss cancellation, dead-letter replay and signed webhook orchestration. Production PostgreSQL rollout and live GitHub App publication remain deployment checks outside the repository CI suite.
 
+Use the opt-in [live GitHub App acceptance checklist](docs/LIVE-GITHUB-APP-ACCEPTANCE.md) and
+`pnpm test:live:github` runner for a disposable-repository acceptance test. The runner is disabled
+unless `FORGEIQ_LIVE_GITHUB_SMOKE=1` and requires an approved account and explicitly configured
+GitHub App credentials.
+
 See [Production PostgreSQL and Queue Operations](docs/PRODUCTION-OPERATIONS.md) for provisioning, pool sizing, migration, lease, retry, backup, retention and replay procedures.
 
 ## v0.2.1 — AI Model Integration & Review Intelligence (historical)

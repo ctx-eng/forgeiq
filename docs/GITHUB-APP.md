@@ -134,6 +134,47 @@ FORGEIQ_GITHUB_WEBHOOK_SECRET="<GitHub webhook secret>" \
 pnpm --filter @forgeiq/webhook start
 ```
 
+## Live GitHub App acceptance
+
+The live acceptance runner is fail-closed and opt-in. It requires an approved disposable repository,
+an installed GitHub App, and explicit environment opt-in:
+
+```bash
+FORGEIQ_LIVE_GITHUB_SMOKE=1 \
+FORGEIQ_LIVE_GITHUB_ACCOUNT="<approved-account-name>" \
+FORGEIQ_LIVE_GITHUB_OWNER="<disposable-owner>" \
+FORGEIQ_LIVE_GITHUB_REPOSITORY="<disposable-repository>" \
+FORGEIQ_LIVE_GITHUB_PULL_NUMBER="123" \
+FORGEIQ_LIVE_GITHUB_INSTALLATION_ID="456" \
+FORGEIQ_LIVE_GITHUB_PUBLISHER_LOGIN="<app-slug>[bot]" \
+FORGEIQ_GITHUB_APP_ID="<app-id>" \
+FORGEIQ_GITHUB_APP_PRIVATE_KEY="<pem-private-key>" \
+FORGEIQ_GITHUB_WEBHOOK_SECRET="<webhook-secret>" \
+pnpm test:live:github
+```
+
+Private keys and secrets may instead be provided through the existing `_FILE` secret-manager
+variables. The runner does not print token, key or webhook-secret values.
+
+Set `FORGEIQ_LIVE_GITHUB_WEBHOOK_URL` to the deployed `/webhooks/github` URL to exercise signed
+webhook intake and duplicate delivery as well. Set `FORGEIQ_LIVE_GITHUB_DELIVERY_ID` only when a
+stable, human-recorded delivery ID is needed.
+
+The disposable pull request must be open and non-draft, and must contain at least one added line.
+The runner:
+
+- exchanges the App JWT for a short-lived installation token;
+- fetches the live pull request and verifies the App installation's reported permissions;
+- optionally sends a signed webhook and repeats it with the same delivery ID;
+- publishes one synthetic static finding at an added line and verifies its commit SHA;
+- repeats review publication and verifies duplicate suppression;
+- verifies stale-head behavior against a deliberately mismatched snapshot.
+
+The synthetic review is real, advisory and publishable only by the configured bot. Remove or close
+the disposable pull request after the human acceptance review. Record the delivery ID, pull-request
+URL, reviewed head SHA, publication/duplicate/stale outcomes and reviewer identity in the
+operator-controlled acceptance record, not in repository source or CI logs.
+
 The receiver applies the queue and worker-heartbeat migrations at startup, reads the exact raw request body, verifies `x-hub-signature-256`, and exposes:
 
 - `POST /webhooks/github` for GitHub pull-request deliveries.
