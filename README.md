@@ -83,7 +83,7 @@ pnpm install
 pnpm verify
 ```
 
-The repository should commit the generated `pnpm-lock.yaml` after installing dependencies. CI should use `pnpm install --frozen-lockfile`.
+The generated `pnpm-lock.yaml` is committed at the repository root. CI uses `pnpm install --frozen-lockfile`.
 
 ## First run
 
@@ -93,6 +93,9 @@ pnpm scan -- --repo ./examples/sample-repo --format markdown
 
 # Analyze a commit/branch range.
 pnpm analyze -- --repo . --base origin/main --head HEAD --format json --out ./repo-context.json
+
+# Summarize an LCOV or Istanbul coverage report.
+pnpm --filter @forgeiq/cli start -- coverage --coverage-report ./coverage/lcov.info
 
 # Deterministic review only (does not call a model).
 pnpm review -- --repo . --base origin/main --head HEAD --format markdown
@@ -178,6 +181,7 @@ The `@forgeiq/github` package exports `verifyGitHubWebhookSignature`, `parseGitH
 ## Workspace packages
 
 - `@forgeiq/contracts` — shared versioned domain and telemetry contracts.
+- `@forgeiq/coverage` — LCOV/Istanbul parsing, coverage summaries and changed-line metrics.
 - `@forgeiq/git` — read-only local Git integration.
 - `@forgeiq/repository-intel` — scanner, AST indexer, module resolver, workspace graph, cache and context report.
 - `@forgeiq/github` — webhook and GitHub REST pull-request adapters, review publishing and the optional PostgreSQL durable queue.
