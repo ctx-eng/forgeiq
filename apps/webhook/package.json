@@ -1,0 +1,19 @@
+{
+  "name": "@forgeiq/webhook",
+  "version": "0.2.4",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@forgeiq/github": "workspace:*",
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.5"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false",
+    "test": "node --test dist/*.test.js",
+    "start": "node dist/cli.js"
+  }
+}

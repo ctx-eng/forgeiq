@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: forgeiq-github-webhook
+    runtime: docker
+    dockerfilePath: ./apps/webhook/Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: FORGEIQ_POSTGRES_URL
+        fromDatabase:
+          name: forgeiq-postgres
+          property: connectionString
+      - key: FORGEIQ_GITHUB_WEBHOOK_SECRET
+        sync: false
+
+databases:
+  - name: forgeiq-postgres
+    databaseName: forgeiq
+    user: forgeiq
