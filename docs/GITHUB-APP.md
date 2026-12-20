@@ -137,7 +137,7 @@ pnpm --filter @forgeiq/webhook start
 ## Live GitHub App acceptance
 
 The live acceptance runner is fail-closed and opt-in. It requires an approved disposable repository,
-an installed GitHub App, and explicit environment opt-in:
+an installed GitHub App, a deployed HTTPS webhook receiver, and explicit environment opt-in:
 
 ```bash
 FORGEIQ_LIVE_GITHUB_SMOKE=1 \
@@ -156,19 +156,21 @@ pnpm test:live:github
 Private keys and secrets may instead be provided through the existing `_FILE` secret-manager
 variables. The runner does not print token, key or webhook-secret values.
 
-Set `FORGEIQ_LIVE_GITHUB_WEBHOOK_URL` to the deployed `/webhooks/github` URL to exercise signed
-webhook intake and duplicate delivery as well. Set `FORGEIQ_LIVE_GITHUB_DELIVERY_ID` only when a
-stable, human-recorded delivery ID is needed.
+Set `FORGEIQ_LIVE_GITHUB_WEBHOOK_URL` to the deployed HTTPS `/webhooks/github` URL to exercise
+signed webhook intake and duplicate delivery. The URL must not contain credentials, query
+parameters or fragments. Set `FORGEIQ_LIVE_GITHUB_DELIVERY_ID` only when a stable, human-recorded
+delivery ID is needed.
 
 The disposable pull request must be open and non-draft, and must contain at least one added line.
 The runner:
 
 - exchanges the App JWT for a short-lived installation token;
+- verifies `pull_requests:write`, `contents:read` and `metadata:read` installation permissions;
 - fetches the live pull request and verifies the App installation's reported permissions;
-- optionally sends a signed webhook and repeats it with the same delivery ID;
+- sends a signed webhook and repeats it with the same delivery ID;
 - publishes one synthetic static finding at an added line and verifies its commit SHA;
 - repeats review publication and verifies duplicate suppression;
-- verifies stale-head behavior against a deliberately mismatched snapshot.
+- verifies stale-head, closed and draft behavior against deliberately constructed snapshots.
 
 The synthetic review is real, advisory and publishable only by the configured bot. Remove or close
 the disposable pull request after the human acceptance review. Record the delivery ID, pull-request
