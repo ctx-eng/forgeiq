@@ -72,6 +72,7 @@ The reviewer can run five sequential specialist passes:
 - Understands common `package.json#exports` forms, including conditional exports and subpath wildcards.
 - Reads pnpm workspace patterns and npm/Yarn `workspaces` patterns.
 - Builds workspace dependency edges and records package ownership.
+- Reports language coverage explicitly: recognized source files without an analysis adapter are counted by extension in scan reports and warnings, never silently treated as analyzed.
 
 ### Persistent incremental indexing
 

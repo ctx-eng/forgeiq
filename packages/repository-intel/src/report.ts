@@ -118,6 +118,17 @@ export async function createRepositoryContextReport(
   if (unresolvedLocalImports > 0) warnings.push(`${unresolvedLocalImports} potential local import(s) could not be resolved. Check tsconfig paths, workspace exports, and source entry points.`);
   if (relatedTestFiles.size > 0) warnings.push("Related tests are heuristic candidates based on imports and file naming; this is not runtime coverage evidence.");
   if (index.files.length >= 10_000) warnings.push("The source-file scan reached its configured maximum. Increase --max-files to index larger repositories.");
+  const coverage = index.languageCoverage;
+  const unsupportedTotal = coverage ? Object.values(coverage.unsupported).reduce((total, count) => total + count, 0) : 0;
+  if (unsupportedTotal > 0 && coverage) {
+    const breakdown = Object.entries(coverage.unsupported)
+      .sort(([, a], [, b]) => b - a)
+      .slice(0, 5)
+      .map(([extension, count]) => `${extension} (${count})`)
+      .join(", ");
+    warnings.push(`${unsupportedTotal} source file(s) in languages without an analysis adapter were not analyzed: ${breakdown}. These files are excluded from symbols, imports and dependency context.`);
+  }
+  if (coverage?.fileLimitReached) warnings.push("The source-file walk reached its configured maximum, so language coverage may be incomplete.");
 
   return {
     schemaVersion: "0.1.1",
@@ -151,6 +162,7 @@ export async function createRepositoryContextReport(
     tsconfigFiles: index.tsconfigFiles,
     changedFiles: changedContexts,
     impactedFiles,
+    languageCoverage: index.languageCoverage,
     warnings,
     inventory: index.files.map((file) => ({
       path: file.path,
@@ -242,6 +254,29 @@ export function renderMarkdownReport(report: RepositoryContextReport): string {
   for (const impacted of report.impactedFiles) {
     lines.push(`- \`${impacted.path}\` (depends on changed: ${impacted.changedDependencies.map((item) => `\`${item}\``).join(", ")})`);
   }
+  const coverage = report.languageCoverage;
+  lines.push("", "## Language coverage", "");
+  if (!coverage) {
+    lines.push("Coverage was not reported for this index.");
+  } else {
+    const supportedEntries = Object.entries(coverage.supported);
+    const unsupportedEntries = Object.entries(coverage.unsupported);
+    if (supportedEntries.length === 0 && unsupportedEntries.length === 0) {
+      lines.push("No recognized source files were found.");
+    } else {
+      if (supportedEntries.length > 0) {
+        lines.push("Analyzed:", "");
+        for (const [language, count] of supportedEntries) lines.push(`- ${language}: ${count} file(s)`);
+      }
+      if (unsupportedEntries.length > 0) {
+        lines.push("", "Recognized but not analyzed (no language adapter):", "");
+        for (const [extension, count] of unsupportedEntries) lines.push(`- ${extension}: ${count} file(s)`);
+      }
+    }
+    if (coverage.oversizedSkipped > 0) lines.push("", `- ${coverage.oversizedSkipped} recognized source file(s) were skipped for exceeding the size limit.`);
+    if (coverage.fileLimitReached) lines.push("", "- The file walk reached its configured maximum; coverage may be incomplete.");
+  }
+
   lines.push("", "## Warnings", "");
   if (report.warnings.length === 0) lines.push("None.");
   else for (const warning of report.warnings) lines.push(`- ${warning}`);

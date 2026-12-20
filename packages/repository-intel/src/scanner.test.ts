@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { scanRepository } from "./scanner.js";
+import { createRepositoryContextReport, renderMarkdownReport } from "./report.js";
 
 test("indexes path aliases, workspace packages, exports and dependency edges", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "forgeiq-workspaces-"));
@@ -112,6 +113,44 @@ test("indexes python sources through the language adapter pipeline", async () =>
 
     // Python files never leak into TypeScript-oriented inventories.
     assert.ok(!index.files.some((file) => file.path.endsWith(".py") && file.language !== "python"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reports language coverage for recognized but unsupported sources", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "forgeiq-coverage-"));
+  try {
+    await mkdir(path.join(root, "src"), { recursive: true });
+    await mkdir(path.join(root, "svc"), { recursive: true });
+    await writeFile(path.join(root, "src/app.ts"), "export const app = 1;\n");
+    await writeFile(path.join(root, "src/tool.py"), "def main():\n    pass\n");
+    await writeFile(path.join(root, "svc/main.go"), "package main\n");
+    await writeFile(path.join(root, "svc/lib.rs"), "fn main() {}\n");
+    await writeFile(path.join(root, "svc/util.java"), "class Util {}\n");
+    await writeFile(path.join(root, "svc/big.go"), "package main\n" + "//".repeat(2_000_000));
+    await writeFile(path.join(root, "notes.md"), "# not a source file\n");
+
+    const index = await scanRepository(root, { cache: false, maxFileBytes: 1_000_000 });
+    assert.deepEqual(index.languageCoverage.supported, { python: 1, typescript: 1 });
+    assert.deepEqual(index.languageCoverage.unsupported, { ".go": 1, ".java": 1, ".rs": 1 });
+    assert.equal(index.languageCoverage.oversizedSkipped, 1);
+    assert.equal(index.languageCoverage.fileLimitReached, false);
+    // Unsupported files are never indexed or graphed.
+    assert.ok(!index.files.some((file) => /\.(go|rs|java)$/.test(file.path)));
+    assert.equal(index.cache.scannedFiles, 2);
+
+    const report = await createRepositoryContextReport(index, {
+      repositoryRoot: root,
+      base: null,
+      head: null,
+      files: []
+    });
+    assert.ok(report.warnings.some((warning) => warning.includes("without an analysis adapter")));
+    const markdown = renderMarkdownReport(report);
+    assert.ok(markdown.includes("## Language coverage"));
+    assert.ok(markdown.includes(".go: 1 file(s)"));
+    assert.ok(markdown.includes("skipped for exceeding the size limit"));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -12,7 +12,8 @@ import { defaultLanguageAdapterRegistry } from "./languages/index.js";
 import { createDependencyGraph, isPotentialLocalImport, resolveModuleImport } from "./module-resolution.js";
 import { discoverProjectConfiguration } from "./project-config.js";
 import { getIndexCachePath, loadIndexCache, saveIndexCache, type CachedSourceRecord } from "./index-cache.js";
-import { walkSourceFiles } from "./walk.js";
+import { buildLanguageCoverage, coverageWalkExtensions } from "./language-coverage.js";
+import { walkSourceFilesDetailed } from "./walk.js";
 
 
 async function mapConcurrent<T, R>(items: T[], concurrency: number, callback: (item: T, index: number) => Promise<R>): Promise<R[]> {
@@ -101,16 +102,22 @@ export async function scanRepository(repoPath: string, options: ScanRepositoryOp
   const root = path.resolve(repoPath);
   const cacheEnabled = options.cache !== false;
   const languageAdapters = defaultLanguageAdapterRegistry();
-  const [walkedFiles, projectConfig, cached] = await Promise.all([
-    walkSourceFiles(root, { ...options, extensions: languageAdapters.extensions() }),
+  const maxFiles = options.maxFiles ?? 10_000;
+  const [walkResult, projectConfig, cached] = await Promise.all([
+    walkSourceFilesDetailed(root, {
+      ...options,
+      extensions: coverageWalkExtensions(languageAdapters)
+    }),
     discoverProjectConfiguration(root),
     cacheEnabled ? loadIndexCache(root, options.cacheDirectory) : Promise.resolve(null)
   ]);
+  const walkedFiles = walkResult.files;
+  const indexableFiles = walkedFiles.filter((file) => languageAdapters.adapterForPath(file.relativePath) !== null);
 
   const nextCache: Record<string, CachedSourceRecord> = {};
   let cacheHits = 0;
   let cacheMisses = 0;
-  const filesBeforeResolution = await mapConcurrent(walkedFiles, 16, async (file): Promise<IndexedSourceFile> => {
+  const filesBeforeResolution = await mapConcurrent(indexableFiles, 16, async (file): Promise<IndexedSourceFile> => {
     const content = await readFile(file.absolutePath, "utf8");
     const contentHash = createHash("sha256").update(content).digest("hex");
     const previous = cached?.files[file.relativePath];
@@ -161,7 +168,7 @@ export async function scanRepository(repoPath: string, options: ScanRepositoryOp
   const cache = {
     enabled: cacheEnabled,
     cachePath,
-    scannedFiles: walkedFiles.length,
+    scannedFiles: indexableFiles.length,
     cacheHits,
     cacheMisses,
     removedEntries
@@ -191,7 +198,13 @@ export async function scanRepository(repoPath: string, options: ScanRepositoryOp
     files,
     dependencyEdges: [...graph.forward.entries()].flatMap(([from, targets]) =>
       [...targets].map((to) => ({ from, to }))
-    ).sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
+    ).sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
+    languageCoverage: buildLanguageCoverage(
+      walkedFiles,
+      files,
+      walkResult.oversizedSkipped,
+      walkedFiles.length >= maxFiles
+    )
   };
 }
 

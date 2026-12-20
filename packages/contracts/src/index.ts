@@ -66,6 +66,17 @@ export interface ProjectMetadata {
   indexedAt: string;
 }
 
+export interface RepositoryLanguageCoverage {
+  /** Indexed file counts grouped by language. */
+  supported: Record<string, number>;
+  /** Recognized source files without an analysis adapter, grouped by file extension. */
+  unsupported: Record<string, number>;
+  /** Recognized source files skipped for exceeding the configured size limit. */
+  oversizedSkipped: number;
+  /** The walk reached the configured file limit, so coverage may be incomplete. */
+  fileLimitReached: boolean;
+}
+
 export interface RepositoryIndex {
   schemaVersion: "0.1.1";
   root: string;
@@ -76,6 +87,7 @@ export interface RepositoryIndex {
   cache: IndexCacheStats;
   files: IndexedSourceFile[];
   dependencyEdges: Array<{ from: string; to: string }>;
+  languageCoverage: RepositoryLanguageCoverage;
 }
 
 export interface ChangedLineRange {
@@ -156,6 +168,7 @@ export interface RepositoryContextReport {
   tsconfigFiles: string[];
   changedFiles: FileContext[];
   impactedFiles: Array<{ path: string; changedDependencies: string[] }>;
+  languageCoverage?: RepositoryLanguageCoverage;
   warnings: string[];
   inventory: Array<{
     path: string;
