@@ -103,3 +103,33 @@ The review publisher independently checks the current PR head before submitting,
 ## Scope boundary
 
 This package supplies the intake and worker orchestration logic plus an optional PostgreSQL inbox/queue adapter (`PostgresGitHubReviewQueue`) and its migrations. It does not provision the database, deploy the application, host an HTTP server, or supervise worker processes. Database provisioning and migrations, connection-pool sizing, an operational outbox/retention policy, the isolated checkout sandbox, observability stack and live GitHub App deployment remain host responsibilities. Hosts that use a different queue backend must implement the equivalent durable-intake and fenced-lease contract.
+
+## Hosted webhook receiver
+
+The `@forgeiq/webhook` app deploys the signed-HTTP receiver around the existing PostgreSQL queue:
+
+```bash
+FORGEIQ_POSTGRES_URL="postgresql://..." \
+FORGEIQ_GITHUB_WEBHOOK_SECRET="<GitHub webhook secret>" \
+pnpm --filter @forgeiq/webhook start
+```
+
+The receiver applies both queue migrations at startup, reads the exact raw request body, verifies `x-hub-signature-256`, and exposes:
+
+- `POST /webhooks/github` for GitHub pull-request deliveries.
+- `GET /healthz` for platform health checks.
+- `202` for queued and duplicate deliveries.
+- `400` for malformed payloads.
+- `401` for invalid signatures.
+- `413` for bodies above `FORGEIQ_WEBHOOK_MAX_BODY_BYTES` (default 1 MiB).
+- `503` with `Retry-After: 5` when PostgreSQL persistence fails.
+
+For a platform-managed TLS deployment, terminate TLS at the platform load balancer and keep the container on HTTP. Render's `render.yaml` provisions the PostgreSQL database and HTTPS web service. Set `FORGEIQ_GITHUB_WEBHOOK_SECRET` as a secret in the Render dashboard before the first deployment.
+
+The app can also terminate TLS directly when both certificate files are available:
+
+```bash
+FORGEIQ_TLS_CERT_PATH=/run/secrets/tls.crt \
+FORGEIQ_TLS_KEY_PATH=/run/secrets/tls.key \
+pnpm --filter @forgeiq/webhook start
+```
