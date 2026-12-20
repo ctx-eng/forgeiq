@@ -11,6 +11,8 @@ const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx",
 export interface WalkOptions {
   maxFiles?: number;
   maxFileBytes?: number;
+  /** File extensions to collect; defaults to the TypeScript/JavaScript set. */
+  extensions?: Iterable<string>;
 }
 
 export interface WalkedFile {
@@ -22,6 +24,9 @@ export interface WalkedFile {
 export async function walkSourceFiles(root: string, options: WalkOptions = {}): Promise<WalkedFile[]> {
   const maxFiles = options.maxFiles ?? 10_000;
   const maxFileBytes = options.maxFileBytes ?? 1_000_000;
+  const extensions = new Set(
+    options.extensions ? [...options.extensions].map((extension) => extension.toLowerCase()) : SOURCE_EXTENSIONS
+  );
   const results: WalkedFile[] = [];
 
   async function visit(directory: string): Promise<void> {
@@ -33,7 +38,7 @@ export async function walkSourceFiles(root: string, options: WalkOptions = {}): 
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (!IGNORED_DIRECTORIES.has(entry.name)) await visit(absolutePath);
-      } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+      } else if (entry.isFile() && extensions.has(path.extname(entry.name).toLowerCase())) {
         const fileStat = await stat(absolutePath);
         if (fileStat.size <= maxFileBytes) {
           results.push({
@@ -53,5 +58,7 @@ export async function walkSourceFiles(root: string, options: WalkOptions = {}): 
 export function isTestPath(filePath: string): boolean {
   const normalized = filePath.replaceAll("\\", "/");
   return /(^|\/)(__tests__|tests?|specs?)\//i.test(normalized)
-    || /\.(test|spec)\.[cm]?[jt]sx?$/i.test(normalized);
+    || /\.(test|spec)\.[cm]?[jt]sx?$/i.test(normalized)
+    || /(?:^|\/)test_[^/]*\.py$/i.test(normalized)
+    || /(?:^|\/)[^/]*_test\.py$/i.test(normalized);
 }

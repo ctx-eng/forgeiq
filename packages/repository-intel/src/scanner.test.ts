@@ -74,3 +74,45 @@ test("indexes path aliases, workspace packages, exports and dependency edges", a
     await rm(cacheDirectory, { recursive: true, force: true });
   }
 });
+
+test("indexes python sources through the language adapter pipeline", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "forgeiq-python-"));
+  try {
+    await mkdir(path.join(root, "src/pkg/sub"), { recursive: true });
+    await mkdir(path.join(root, "tests"), { recursive: true });
+    await writeFile(path.join(root, "src/pkg/__init__.py"), "");
+    await writeFile(path.join(root, "src/pkg/utils.py"), "def helper():\n    return 1\n");
+    await writeFile(path.join(root, "src/top.py"), "VALUE = 1\n");
+    await writeFile(path.join(root, "src/pkg/sub/deep.py"), [
+      "from .. import utils",
+      "from ...top import VALUE",
+      "from .missing import nothing",
+      "import os",
+      "",
+      "class Deep:",
+      "    def run(self):",
+      "        return VALUE"
+    ].join("\n"));
+    await writeFile(path.join(root, "tests/test_deep.py"), "from src.pkg.sub.deep import Deep\n");
+
+    const index = await scanRepository(root, { cache: false });
+    const deep = index.files.find((file) => file.path === "src/pkg/sub/deep.py");
+    assert.ok(deep);
+    assert.equal(deep.language, "python");
+    assert.equal(deep.isTestFile, false);
+    assert.deepEqual(deep.resolvedImports.sort(), ["src/pkg/__init__.py", "src/pkg/utils.py", "src/top.py"]);
+    assert.deepEqual(deep.unresolvedLocalImports, [".missing"]);
+    assert.ok(deep.symbols.some((symbol) => symbol.name === "Deep" && symbol.kind === "class"));
+    assert.ok(deep.symbols.some((symbol) => symbol.name === "run" && symbol.kind === "method"));
+
+    const testFile = index.files.find((file) => file.path === "tests/test_deep.py");
+    assert.ok(testFile);
+    assert.equal(testFile.isTestFile, true);
+    assert.deepEqual(testFile.resolvedImports, ["src/pkg/sub/deep.py"]);
+
+    // Python files never leak into TypeScript-oriented inventories.
+    assert.ok(!index.files.some((file) => file.path.endsWith(".py") && file.language !== "python"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

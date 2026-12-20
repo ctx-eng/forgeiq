@@ -8,6 +8,7 @@ import type {
   WorkspacePackage
 } from "@forgeiq/contracts";
 import { indexSourceFile } from "./ast-indexer.js";
+import { defaultLanguageAdapterRegistry } from "./languages/index.js";
 import { createDependencyGraph, isPotentialLocalImport, resolveModuleImport } from "./module-resolution.js";
 import { discoverProjectConfiguration } from "./project-config.js";
 import { getIndexCachePath, loadIndexCache, saveIndexCache, type CachedSourceRecord } from "./index-cache.js";
@@ -99,8 +100,9 @@ export interface ScanRepositoryOptions {
 export async function scanRepository(repoPath: string, options: ScanRepositoryOptions = {}): Promise<RepositoryIndex> {
   const root = path.resolve(repoPath);
   const cacheEnabled = options.cache !== false;
+  const languageAdapters = defaultLanguageAdapterRegistry();
   const [walkedFiles, projectConfig, cached] = await Promise.all([
-    walkSourceFiles(root, options),
+    walkSourceFiles(root, { ...options, extensions: languageAdapters.extensions() }),
     discoverProjectConfiguration(root),
     cacheEnabled ? loadIndexCache(root, options.cacheDirectory) : Promise.resolve(null)
   ]);
@@ -118,7 +120,10 @@ export async function scanRepository(repoPath: string, options: ScanRepositoryOp
       indexed = { ...previous.indexed, bytes: file.bytes, contentHash };
     } else {
       cacheMisses += 1;
-      indexed = await indexSourceFile(file, content, contentHash);
+      const adapter = languageAdapters.adapterForPath(file.relativePath);
+      indexed = adapter
+        ? await adapter.index({ file, content, contentHash })
+        : await indexSourceFile(file, content, contentHash);
     }
     const packageName = packageForFile(file.relativePath, projectConfig.workspaces);
     const withPackage = { ...indexed, packageName };
@@ -129,19 +134,24 @@ export async function scanRepository(repoPath: string, options: ScanRepositoryOp
   const graph = createDependencyGraph(filesBeforeResolution, {
     root,
     tsconfigs: projectConfig.tsconfigs,
-    workspaces: projectConfig.workspaces
+    workspaces: projectConfig.workspaces,
+    adapters: languageAdapters
   });
   const known = new Set(filesBeforeResolution.map((file) => file.path));
   const files = filesBeforeResolution.map((file) => {
     const resolvedImports = [...(graph.forward.get(file.path) ?? new Set<string>())].sort();
     const unresolvedLocalImports = file.imports
       .filter((specifier) => isPotentialLocalImport(specifier, projectConfig.workspaces, projectConfig.tsconfigs))
-      .filter((specifier) => resolveModuleImport(file.path, specifier, {
-        root,
-        knownFiles: known,
-        tsconfigs: projectConfig.tsconfigs,
-        workspaces: projectConfig.workspaces
-      }) === null);
+      .filter((specifier) => {
+        const adapter = languageAdapters.adapterForPath(file.path);
+        if (adapter?.resolveLocalImport?.(file.path, specifier, { root, knownFiles: known })) return false;
+        return resolveModuleImport(file.path, specifier, {
+          root,
+          knownFiles: known,
+          tsconfigs: projectConfig.tsconfigs,
+          workspaces: projectConfig.workspaces
+        }) === null;
+      });
     return { ...file, resolvedImports, unresolvedLocalImports };
   });
 
