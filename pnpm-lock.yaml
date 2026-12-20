@@ -248,6 +248,9 @@ importers:
       '@forgeiq/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@forgeiq/git':
+        specifier: workspace:*
+        version: link:../git
     devDependencies:
       pg:
         specifier: ^8.16.3

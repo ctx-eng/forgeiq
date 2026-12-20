@@ -60,3 +60,12 @@ export type {
   RunGitHubReviewWorkerOnceOptions,
   RunGitHubReviewWorkerOnceResult
 } from "./runner.js";
+
+export {
+  withIsolatedGitHubPullRequestCheckout,
+  createIsolatedGitHubPullRequestAnalyzer
+} from "./isolated-checkout.js";
+export type {
+  WithIsolatedGitHubPullRequestCheckoutOptions,
+  CreateIsolatedGitHubPullRequestAnalyzerOptions
+} from "./isolated-checkout.js";

@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fetchGitHubPullRequest, GitHubApiError, type GitHubFetch } from "./pull-request.js";
 
+const baseSha = "a".repeat(40);
+const headSha = "b".repeat(40);
+
 const pullRequestResponse = {
   number: 7,
   title: "Improve login flow",
@@ -12,7 +15,7 @@ const pullRequestResponse = {
   user: { login: "developer" },
   base: {
     ref: "main",
-    sha: "base-sha",
+    sha: baseSha,
     repo: {
       name: "sample",
       full_name: "acme/sample",
@@ -21,7 +24,7 @@ const pullRequestResponse = {
       owner: { login: "acme" }
     }
   },
-  head: { ref: "feature/login", sha: "head-sha" }
+  head: { ref: "feature/login", sha: headSha }
 };
 
 test("fetches pull request metadata and normalized patches through injected HTTP", async () => {
@@ -52,7 +55,7 @@ test("fetches pull request metadata and normalized patches through injected HTTP
   });
 
   assert.equal(snapshot.repository.fullName, "acme/sample");
-  assert.equal(snapshot.pullRequest.head.sha, "head-sha");
+  assert.equal(snapshot.pullRequest.head.sha, headSha);
   assert.equal(snapshot.files[0]?.path, "src/auth.ts");
   assert.equal(snapshot.files[0]?.status, "modified");
   assert.equal(snapshot.files[0]?.patch, "@@ -1 +1,3 @@");
