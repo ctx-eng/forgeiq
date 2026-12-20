@@ -48,7 +48,11 @@ async function applyMigrations(pool: Pool): Promise<void> {
     if (!Number.isSafeInteger(serverVersion) || serverVersion < 160000) {
       throw new Error("ForgeIQ PostgreSQL migrations require PostgreSQL 16 or newer.");
     }
-    for (const fileName of ["001_github_review_queue.sql", "002_github_review_queue_fencing.sql"]) {
+    for (const fileName of [
+      "001_github_review_queue.sql",
+      "002_github_review_queue_fencing.sql",
+      "003_github_review_worker_heartbeats.sql"
+    ]) {
       const sql = await readFile(join(directory, fileName), "utf8");
       await client.query(sql);
     }

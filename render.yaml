@@ -3,7 +3,7 @@ services:
     name: forgeiq-github-webhook
     runtime: docker
     dockerfilePath: ./apps/webhook/Dockerfile
-    healthCheckPath: /healthz
+    healthCheckPath: /readyz
     plan: starter
     envVars:
       - key: FORGEIQ_POSTGRES_URL

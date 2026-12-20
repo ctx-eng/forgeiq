@@ -90,6 +90,49 @@ test("enqueues inbox and job atomically and strips unexpected runtime fields", a
   assert.equal(pool.released, 1);
 });
 
+test("records worker heartbeats and returns aggregate queue health without payload data", async () => {
+  const pool = new FakePool((sql) => {
+    if (sql.includes("SELECT 1")) return rows([{ "?column?": 1 }]);
+    if (sql.includes("INSERT INTO forgeiq_github_review_workers")) return rows();
+    if (sql.includes("oldest_queued_age_seconds")) {
+      return rows([{
+        queued: "3",
+        leased: "2",
+        expired_leases: "1",
+        dead_letters: "4",
+        oldest_queued_age_seconds: "75.5",
+        active_workers: "2"
+      }]);
+    }
+    return rows();
+  });
+  const queue = new PostgresGitHubReviewQueue(pool);
+
+  await queue.checkHealth();
+  await queue.heartbeatWorker("worker-1");
+  assert.deepEqual(await queue.getOperationalSnapshot(), {
+    queued: 3,
+    leased: 2,
+    expiredLeases: 1,
+    deadLetters: 4,
+    oldestQueuedAgeSeconds: 75.5,
+    activeWorkers: 2,
+    eventCounts: []
+  });
+  assert.match(pool.calls.find((call) => call.sql.includes("INSERT INTO forgeiq_github_review_workers"))?.sql ?? "", /ON CONFLICT \(worker_id\)/);
+  assert.equal(pool.calls.some((call) => /payload|SELECT \*/i.test(call.sql)), false);
+});
+
+test("persists only allowlisted aggregate observation labels", async () => {
+  const pool = new FakePool(() => rows());
+  const queue = new PostgresGitHubReviewQueue(pool);
+  await queue.recordObservation("review_outcome", "published_freshness_unknown");
+  const call = pool.calls.find((item) => item.sql.includes("forgeiq_github_review_observations"));
+  assert.ok(call);
+  assert.deepEqual(call.values, ["review_outcome", "published_freshness_unknown", 1]);
+  await assert.rejects(queue.recordObservation("review_outcome", "token=secret"), GitHubReviewQueueError);
+});
+
 test("returns duplicate without inserting a second job when the inbox already has the delivery", async () => {
   const inbox = new Set<string>();
   const pool = new FakePool((sql, values) => {

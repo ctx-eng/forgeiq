@@ -63,6 +63,14 @@ export type {
   ClaimedGitHubReviewJob,
   DeadLetteredGitHubReviewJob
 } from "./queue.js";
+export type { GitHubReviewQueueOperationalSnapshot } from "./queue.js";
+
+export type {
+  GitHubReviewCorrelation,
+  GitHubReviewObservation,
+  GitHubReviewObservationType,
+  GitHubReviewObserver
+} from "./observability.js";
 
 export {
   runGitHubReviewWorkerOnce,

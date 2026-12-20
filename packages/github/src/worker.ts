@@ -18,6 +18,7 @@ import {
   type PublishGitHubPullRequestReviewResult
 } from "./review-publisher.js";
 import { parseGitHubPullRequestWebhook, verifyGitHubWebhookSignature, type GitHubPullRequestWebhookEvent } from "./webhook.js";
+import { correlationForJob, observeSafely, type GitHubReviewObserver } from "./observability.js";
 
 const REVIEW_ACTIONS = new Set(["opened", "synchronize", "reopened", "ready_for_review"]);
 
@@ -35,6 +36,7 @@ export interface AcceptGitHubPullRequestWebhookOptions {
   deliveryId: string | null | undefined;
   webhookSecret: string;
   now?: Date;
+  observer?: GitHubReviewObserver;
   /**
    * Must durably enqueue the job and enforce a unique constraint on deliveryId.
    * Prefer inserting the inbox record and outbox/queue item in one database transaction.
@@ -83,6 +85,7 @@ export async function acceptGitHubPullRequestWebhook(
   }
 
   if (!REVIEW_ACTIONS.has(event.action)) {
+    observeSafely(options.observer, { type: "webhook_ignored" });
     return { status: "ignored", reason: "unsupported_action", action: event.action };
   }
   if (typeof options.deliveryId !== "string" || !/^[A-Za-z0-9-]{1,128}$/.test(options.deliveryId)) {
@@ -104,9 +107,12 @@ export async function acceptGitHubPullRequestWebhook(
 
   // If persistence fails, propagate the error so the webhook endpoint can return a retryable failure.
   const persisted = await options.enqueue(job);
-  return persisted.accepted
-    ? { status: "queued", deliveryId: options.deliveryId, job }
-    : { status: "duplicate", deliveryId: options.deliveryId };
+  if (persisted.accepted) {
+    observeSafely(options.observer, { type: "webhook_queued", correlation: correlationForJob(job) });
+    return { status: "queued", deliveryId: options.deliveryId, job };
+  }
+  observeSafely(options.observer, { type: "webhook_duplicate", correlation: correlationForJob(job) });
+  return { status: "duplicate", deliveryId: options.deliveryId };
 }
 
 export interface GitHubPullRequestReviewWorkerDependencies {

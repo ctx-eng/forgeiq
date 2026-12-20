@@ -99,6 +99,7 @@ Apply the migrations before creating the adapter:
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/github/migrations/001_github_review_queue.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/github/migrations/002_github_review_queue_fencing.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/github/migrations/003_github_review_worker_heartbeats.sql
 ```
 
 Use the host's existing PostgreSQL pool (no database driver is bundled by ForgeIQ):
