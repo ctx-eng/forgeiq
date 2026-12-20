@@ -20,6 +20,18 @@ Pool defaults are 10 connections, 30 seconds idle timeout, 10 seconds connection
 
 Set `FORGEIQ_POSTGRES_SSL=require` for TLS providers that use a publicly trusted certificate. For an organization that supplies a custom CA, set `FORGEIQ_POSTGRES_SSL=no-verify` only with the platform's private certificate policy and configure `rejectUnauthorized` as appropriate in the host; `no-verify` is not a production default.
 
+## Production acceptance validation
+
+The CI acceptance matrix runs the real PostgreSQL suite on PostgreSQL 16 and 17. It creates a disposable database for each run, applies all migrations, and executes the suite ten additional times per major version. The repeated run catches intermittent duplicate delivery intake, duplicate claims, stale fencing operations and same-head publication races.
+
+For a release performed against a PostgreSQL major other than 16 or 17, provision an isolated copy of that database and run:
+
+```bash
+FORGEIQ_POSTGRES_URL="$PRODUCTION_COPY_URL" pnpm --filter @forgeiq/github test:postgres
+```
+
+The production copy must be disposable; the integration harness creates and drops its own database and refuses to operate outside that database.
+
 ## Migrations
 
 Deploy migrations before traffic or through an explicit release pre-deploy job:

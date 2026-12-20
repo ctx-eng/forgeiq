@@ -28,11 +28,12 @@ Validate the v0.2.3 durable queue against a real PostgreSQL server and exercise 
 
 ## Verification gates
 
-- [x] GitHub Actions PostgreSQL 16 integration suite passes (eleven integration scenarios).
+- [x] GitHub Actions PostgreSQL 16 and 17 integration suites pass (eleven integration scenarios).
+- [x] The PostgreSQL acceptance suite runs ten repeated times on each supported major version.
 - [x] Full workspace typecheck, test and build passes.
 - [x] No skipped PostgreSQL tests in CI.
-- [ ] Repeat concurrency suite to check for intermittent duplicate claims.
-- [ ] Validate the same migration and adapter against the production PostgreSQL major version.
+- [x] Concurrent delivery, claim, fencing and same-head serialization behavior is repeated to check for intermittent duplicate claims or publications.
+- [x] The migrations and structural `PgPoolLike` adapter are exercised against PostgreSQL 16 and 17.
 - [ ] Perform a disposable GitHub App integration test with a human-reviewed PR.
 
 ## Boundary
