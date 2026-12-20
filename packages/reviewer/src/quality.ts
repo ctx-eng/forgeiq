@@ -261,3 +261,98 @@ export function evaluateQualityGate(
   }
   return { passed: failures.length === 0, failures };
 }
+
+type MetricCounts = Pick<QualityMetrics, "positiveCases" | "negativeCases" | "truePositives" | "falsePositives" | "falseNegatives" | "precision" | "recall">;
+
+export interface QualityComparisonDelta {
+  /** candidate minus baseline; null when either side has no evaluable denominator. */
+  precision: number | null;
+  recall: number | null;
+  truePositives: number;
+  falsePositives: number;
+  falseNegatives: number;
+  positiveCases: number;
+  negativeCases: number;
+}
+
+export interface QualityComparisonEntry {
+  key: ReviewSpecialist | "aggregate";
+  baseline: MetricCounts | null;
+  candidate: MetricCounts | null;
+  delta: QualityComparisonDelta;
+}
+
+export interface QualityComparison {
+  entries: QualityComparisonEntry[];
+  /** Human-readable regression notes for specialists/aggregate that got worse. */
+  regressions: string[];
+}
+
+function metricDelta(baseline: MetricCounts | null, candidate: MetricCounts | null): QualityComparisonDelta {
+  const rate = (pick: (m: MetricCounts) => number | null): number | null => {
+    if (!baseline || !candidate) return null;
+    const before = pick(baseline);
+    const after = pick(candidate);
+    return before === null || after === null ? null : after - before;
+  };
+  return {
+    precision: rate((m) => m.precision),
+    recall: rate((m) => m.recall),
+    truePositives: (candidate?.truePositives ?? 0) - (baseline?.truePositives ?? 0),
+    falsePositives: (candidate?.falsePositives ?? 0) - (baseline?.falsePositives ?? 0),
+    falseNegatives: (candidate?.falseNegatives ?? 0) - (baseline?.falseNegatives ?? 0),
+    positiveCases: (candidate?.positiveCases ?? 0) - (baseline?.positiveCases ?? 0),
+    negativeCases: (candidate?.negativeCases ?? 0) - (baseline?.negativeCases ?? 0)
+  };
+}
+
+/**
+ * Compares two quality reports (for example baseline vs candidate model,
+ * provider or prompt versions evaluated on the same corpus). Rates that lack a
+ * denominator on either side produce null deltas rather than fabricated values.
+ */
+export function compareQualityResults(baseline: GoldenReviewResult, candidate: GoldenReviewResult): QualityComparison {
+  const baselineByKey = new Map<ReviewSpecialist | "aggregate", MetricCounts | null>([
+    ...baseline.categories.map((m) => [m.specialist, m] as const),
+    ["aggregate", baseline.aggregate] as const
+  ]);
+  const candidateByKey = new Map<ReviewSpecialist | "aggregate", MetricCounts | null>([
+    ...candidate.categories.map((m) => [m.specialist, m] as const),
+    ["aggregate", candidate.aggregate] as const
+  ]);
+  const keys: Array<ReviewSpecialist | "aggregate"> = [...["security", "correctness", "reliability", "performance", "testing"] as const, "aggregate"];
+  const entries = keys.map((key) => {
+    const before = baselineByKey.get(key) ?? null;
+    const after = candidateByKey.get(key) ?? null;
+    return { key, baseline: before, candidate: after, delta: metricDelta(before, after) };
+  });
+  const regressions: string[] = [];
+  for (const entry of entries) {
+    const notes: string[] = [];
+    if (entry.delta.precision !== null && entry.delta.precision < 0) notes.push(`precision ${entry.delta.precision * 100 >= 0 ? "+" : ""}${(entry.delta.precision * 100).toFixed(1)}pp`);
+    if (entry.delta.recall !== null && entry.delta.recall < 0) notes.push(`recall ${entry.delta.recall * 100 >= 0 ? "+" : ""}${(entry.delta.recall * 100).toFixed(1)}pp`);
+    if (entry.delta.falsePositives > 0) notes.push(`false positives +${entry.delta.falsePositives}`);
+    if (entry.delta.falseNegatives > 0) notes.push(`false negatives +${entry.delta.falseNegatives}`);
+    if (notes.length > 0) regressions.push(`${entry.key}: ${notes.join(", ")}`);
+  }
+  return { entries, regressions };
+}
+
+export function formatQualityComparison(comparison: QualityComparison): string {
+  const format = (value: number | null): string => value === null ? "n/a" : `${(value * 100).toFixed(1)}%`;
+  const formatDelta = (value: number | null): string => value === null ? "n/a" : `${value >= 0 ? "+" : ""}${(value * 100).toFixed(1)}pp`;
+  const lines = ["ForgeIQ review quality comparison (baseline → candidate)", ""];
+  for (const entry of comparison.entries) {
+    const before = entry.baseline;
+    const after = entry.candidate;
+    lines.push(
+      `${entry.key}: cases ${before ? before.positiveCases + before.negativeCases : "n/a"} → ${after ? after.positiveCases + after.negativeCases : "n/a"}` +
+      ` | precision ${format(before?.precision ?? null)} → ${format(after?.precision ?? null)} (${formatDelta(entry.delta.precision)})` +
+      ` | recall ${format(before?.recall ?? null)} → ${format(after?.recall ?? null)} (${formatDelta(entry.delta.recall)})` +
+      ` | fp ${before?.falsePositives ?? "n/a"} → ${after?.falsePositives ?? "n/a"} (${entry.delta.falsePositives >= 0 ? "+" : ""}${entry.delta.falsePositives})` +
+      ` | fn ${before?.falseNegatives ?? "n/a"} → ${after?.falseNegatives ?? "n/a"} (${entry.delta.falseNegatives >= 0 ? "+" : ""}${entry.delta.falseNegatives})`
+    );
+  }
+  lines.push("", comparison.regressions.length > 0 ? `regressions:\n${comparison.regressions.map((line) => `- ${line}`).join("\n")}` : "regressions: none");
+  return lines.join("\n");
+}

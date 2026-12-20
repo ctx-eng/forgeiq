@@ -96,7 +96,7 @@ The CLI does not accept raw API-key values. Cost is reported as unknown unless b
 - Specialist prompts improve separation of concerns but do not make the model output authoritative.
 - Default CI and unit tests use mock transports and never make live model calls.
 - Live interoperability is verified only through the opt-in `test:live` command, with an explicitly named account/model and an external redacted fixture.
-- The repository includes a synthetic golden corpus (`GOLDEN_REVIEW_CORPUS`, 100 cases) with explicit false-positive labels, per-case `development`/`heldout` splits selectable via `selectGoldenReviewCorpus`, and provenance labels. Precision, recall, false-positive metrics and case denominators are reported per specialist through `calculateQualityMetrics`/`formatQualityReport`. Human reviewer sign-off and growth toward 20 positive/20 negative cases per specialist remain open before hosted AI enablement.
+- The repository includes a synthetic golden corpus (`GOLDEN_REVIEW_CORPUS`, 200 cases: 21 positive and 19 negative/hard-negative per specialist) with explicit false-positive labels, per-case `development`/`heldout` splits selectable via `selectGoldenReviewCorpus`, and provenance labels. Precision, recall, false-positive metrics and case denominators are reported per specialist through `calculateQualityMetrics`/`formatQualityReport`; `compareQualityResults`/`formatQualityComparison` diff baseline vs candidate evaluations for model/provider/prompt changes. Human reviewer sign-off, one additional negative case per specialist, and a recorded held-out live run remain open before hosted AI enablement.
 - Live provider interoperability must be tested separately for each configured account, model and gateway.
 
 ## Live and quality gate procedure
