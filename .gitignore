@@ -2,7 +2,7 @@ node_modules/
 dist/
 .turbo/
 *.tsbuildinfo
-coverage/
+/coverage/
 .env
 .env.*
 !.env.example

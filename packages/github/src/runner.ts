@@ -183,7 +183,6 @@ export async function runGitHubReviewWorkerOnce(
         scheduleHeartbeat();
       });
     }, heartbeatIntervalMs);
-    timer.unref?.();
   };
 
   const assertLease = async (): Promise<void> => {
@@ -211,11 +210,20 @@ export async function runGitHubReviewWorkerOnce(
   try {
     const result = await options.queue.withReviewHeadLock(claimed.job, async () => {
       if (leaseLost) throw leaseLostError();
-      const processed = await options.process(claimed.job, {
+      const leaseLoss = new Promise<never>((_, reject) => {
+        const onAbort = (): void => {
+          const reason = controller.signal.reason;
+          reject(reason instanceof GitHubReviewLeaseLostError ? reason : leaseLostError());
+        };
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        if (controller.signal.aborted) onAbort();
+      });
+      const processing = Promise.resolve().then(() => options.process(claimed.job, {
         signal: controller.signal,
         leaseExpiresAt: claimed.leaseExpiresAt,
         assertLease
-      });
+      }));
+      const processed = await Promise.race([processing, leaseLoss]);
       if (leaseLost) throw leaseLostError();
       return processed;
     });
@@ -227,7 +235,10 @@ export async function runGitHubReviewWorkerOnce(
       options.workerId,
       claimed.fencingToken
     );
-    if (!acknowledged) throw leaseLostError();
+    if (!acknowledged) {
+      markLeaseLost();
+      throw leaseLostError();
+    }
     return { status: "completed", claim: claimed, result };
   } catch (error) {
     if (leaseLost || error instanceof GitHubReviewLeaseLostError) {
