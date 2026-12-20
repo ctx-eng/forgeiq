@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   LanguageAdapterRegistry,
   defaultLanguageAdapterRegistry,
+  goAdapter,
   pythonAdapter,
   rustAdapter,
   typescriptAdapter,
@@ -25,13 +29,15 @@ test("registry claims each adapter's extensions exactly once", () => {
   assert.equal(registry.adapterForPath("src/app.py")?.id, "python");
   assert.equal(registry.adapterForPath("src/app.pyi")?.id, "python");
   assert.equal(registry.adapterForPath("src/app.rs")?.id, "rust");
+  assert.equal(registry.adapterForPath("src/app.go")?.id, "go");
   assert.equal(registry.adapterForPath("src/app.md"), null);
   assert.equal(registry.adapterForPath("Makefile"), null);
   const extensions = registry.extensions();
   assert.ok(extensions.has(".ts"));
   assert.ok(extensions.has(".py"));
   assert.ok(extensions.has(".rs"));
-  assert.equal(extensions.size, typescriptAdapter.extensions.length + pythonAdapter.extensions.length + rustAdapter.extensions.length);
+  assert.ok(extensions.has(".go"));
+  assert.equal(extensions.size, typescriptAdapter.extensions.length + pythonAdapter.extensions.length + rustAdapter.extensions.length + goAdapter.extensions.length);
 });
 
 test("every registered adapter satisfies the indexing contract deterministically", async () => {
@@ -39,7 +45,8 @@ test("every registered adapter satisfies the indexing contract deterministically
   const fixtures: Array<{ path: string; content: string }> = [
     { path: "src/sample.ts", content: "import { x } from './x';\nexport function run(): number { return x; }\n" },
     { path: "src/sample.py", content: "import os\nfrom . import sibling\n\ndef run():\n    return 1\n" },
-    { path: "src/sample.rs", content: "use std::collections::HashMap;\nuse crate::util::helper;\n\npub fn run() {}\n" }
+    { path: "src/sample.rs", content: "use std::collections::HashMap;\nuse crate::util::helper;\n\npub fn run() {}\n" },
+    { path: "src/sample.go", content: "package sample\n\nimport \"fmt\"\n\nfunc Run() {\n\tfmt.Println(\"hi\")\n}\n" }
   ];
   for (const adapter of registry.list()) {
     const fixture = fixtures.find((item) => adapter.extensions.some((ext) => item.path.endsWith(ext)));
@@ -209,6 +216,115 @@ test("rust adapter resolves crate, self, super and mod-declaration imports only"
   // External crates and stdlib modules never resolve.
   assert.equal(rustAdapter.resolveLocalImport?.("src/main.rs", "serde::Serialize", context), null);
   assert.equal(rustAdapter.resolveLocalImport?.("src/main.rs", "std::collections::HashMap", context), null);
+});
+
+test("go adapter extracts imports, package name and top-level symbols", async () => {
+  const content = [
+    "// Package sample demonstrates the adapter.",
+    "package sample",
+    "",
+    "import \"fmt\"",
+    "import (",
+    "\t\"context\"",
+    "\talias \"example.com/acme/widgets/pkg/util\"",
+    "\t_ \"example.com/acme/widgets/internal/sideeffect\"",
+    "\t. \"example.com/acme/widgets/pkg/dot\"",
+    ")",
+    "",
+    "type Store struct {",
+    "\tmu sync.Mutex",
+    "}",
+    "",
+    "type Loader interface {",
+    "\tLoad(ctx context.Context) error",
+    "}",
+    "",
+    "type Mode int",
+    "",
+    "const (",
+    "\tFast Mode = iota",
+    "\tSlow",
+    ")",
+    "",
+    "var DefaultStore = &Store{}",
+    "",
+    "func (s *Store) Save(ctx context.Context) error {",
+    "\treturn nil",
+    "}",
+    "",
+    "func Run(input string) string {",
+    "\treturn input",
+    "}",
+    ""
+  ].join("\n");
+  const indexed = await goAdapter.index(walked("pkg/sample/main.go", content));
+  assert.equal(indexed.language, "go");
+  assert.equal(indexed.packageName, "sample");
+  assert.deepEqual(indexed.imports, [
+    "context",
+    "example.com/acme/widgets/internal/sideeffect",
+    "example.com/acme/widgets/pkg/dot",
+    "example.com/acme/widgets/pkg/util",
+    "fmt"
+  ]);
+  const byName = new Map(indexed.symbols.map((symbol) => [symbol.name, symbol]));
+  assert.equal(byName.get("Store")?.kind, "class");
+  assert.equal(byName.get("Loader")?.kind, "interface");
+  assert.equal(byName.get("Mode")?.kind, "type");
+  assert.equal(byName.get("Fast")?.kind, "variable");
+  assert.equal(byName.get("Slow")?.kind, "variable");
+  assert.equal(byName.get("DefaultStore")?.kind, "variable");
+  assert.equal(byName.get("Save")?.kind, "method");
+  assert.equal(byName.get("Run")?.kind, "function");
+  assert.ok(indexed.exports.includes("Store"));
+  assert.ok(indexed.exports.includes("Run"));
+  assert.ok(!indexed.exports.includes("mu"));
+});
+
+test("go adapter marks _test.go files and tolerates binary content", async () => {
+  const testFile = await goAdapter.index(walked("pkg/util/util_test.go", "package util\n"));
+  assert.equal(testFile.isTestFile, true);
+  const binary = await goAdapter.index(walked("pkg/blob.go", "package blob\nvar x = \"\0\"\n"));
+  assert.equal(binary.language, "unknown");
+  assert.equal(binary.lineCount, 0);
+});
+
+test("go adapter resolves relative and module-local imports only", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "forgeiq-go-"));
+  try {
+    writeFileSync(path.join(root, "go.mod"), "module example.com/acme/widgets\n\ngo 1.22\n");
+    const knownFiles = new Set([
+      "cmd/app/main.go",
+      "cmd/app/local/local.go",
+      "cmd/app/local/local_test.go",
+      "pkg/util/util.go",
+      "pkg/util/util_test.go",
+      "pkg/util/sub/inner.go",
+      "README.md"
+    ]);
+    const context = { root, knownFiles };
+
+    assert.equal(goAdapter.resolveLocalImport?.("cmd/app/main.go", "./local", context), "cmd/app/local/local.go");
+    assert.equal(goAdapter.resolveLocalImport?.("cmd/app/main.go", "../app/local", context), "cmd/app/local/local.go");
+    assert.equal(goAdapter.resolveLocalImport?.("pkg/util/util.go", "./sub", context), "pkg/util/sub/inner.go");
+    // Module paths declared by go.mod resolve against the repository root.
+    assert.equal(
+      goAdapter.resolveLocalImport?.("cmd/app/main.go", "example.com/acme/widgets/pkg/util", context),
+      "pkg/util/util.go"
+    );
+    assert.equal(
+      goAdapter.resolveLocalImport?.("cmd/app/main.go", "example.com/acme/widgets", context),
+      null
+    );
+    // Standard library and third-party modules never resolve.
+    assert.equal(goAdapter.resolveLocalImport?.("cmd/app/main.go", "fmt", context), null);
+    assert.equal(goAdapter.resolveLocalImport?.("cmd/app/main.go", "github.com/other/repo/pkg", context), null);
+    assert.equal(goAdapter.resolveLocalImport?.("cmd/app/main.go", "./missing", context), null);
+    // Relative specifiers cannot escape the repository root.
+    assert.equal(goAdapter.resolveLocalImport?.("cmd/app/main.go", "../../outside", context), null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("adapter contract rejects duplicate extension claims", () => {

@@ -66,9 +66,9 @@ The reviewer can run five sequential specialist passes:
 
 ### Repository and monorepo analysis
 
-- Scans TypeScript/JavaScript, Python and Rust source files without running package scripts or build tools.
-- Parses imports, re-exports, symbols and source locations through a language-adapter contract; TypeScript/JavaScript uses the TypeScript Compiler API, while Python and Rust use conservative line-oriented parsers.
-- Resolves relative imports, TypeScript `paths` aliases, workspace package imports, Python module paths (`.py`/`.pyi`, `__init__.py` packages, relative `from .. import x` forms) and Rust module paths (`crate::`/`self::`/`super::`, `mod` declarations, `foo.rs`/`foo/mod.rs` layouts).
+- Scans TypeScript/JavaScript, Python, Rust and Go source files without running package scripts or build tools.
+- Parses imports, re-exports, symbols and source locations through a language-adapter contract; TypeScript/JavaScript uses the TypeScript Compiler API, while Python, Rust and Go use conservative line-oriented parsers.
+- Resolves relative imports, TypeScript `paths` aliases, workspace package imports, Python module paths (`.py`/`.pyi`, `__init__.py` packages, relative `from .. import x` forms), Rust module paths (`crate::`/`self::`/`super::`, `mod` declarations, `foo.rs`/`foo/mod.rs` layouts) and Go package paths (`./`/`../` specifiers and module paths declared by `go.mod`).
 - Understands common `package.json#exports` forms, including conditional exports and subpath wildcards.
 - Reads pnpm workspace patterns and npm/Yarn `workspaces` patterns.
 - Builds workspace dependency edges and records package ownership.

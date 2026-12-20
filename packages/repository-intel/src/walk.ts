@@ -93,5 +93,6 @@ export function isTestPath(filePath: string): boolean {
     || /\.(test|spec)\.[cm]?[jt]sx?$/i.test(normalized)
     || /(?:^|\/)test_[^/]*\.py$/i.test(normalized)
     || /(?:^|\/)[^/]*_test\.py$/i.test(normalized)
-    || /(?:^|\/)[^/]*_test\.rs$/i.test(normalized);
+    || /(?:^|\/)[^/]*_test\.rs$/i.test(normalized)
+    || /(?:^|\/)[^/]*_test\.go$/i.test(normalized);
 }
