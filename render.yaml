@@ -16,6 +16,8 @@ services:
         sync: false
       - key: FORGEIQ_GITHUB_APP_PRIVATE_KEY
         sync: false
+      - key: FORGEIQ_METRICS_BEARER_TOKEN
+        sync: false
       - key: FORGEIQ_POSTGRES_POOL_MAX
         value: 10
       - key: FORGEIQ_POSTGRES_IDLE_TIMEOUT_MS
