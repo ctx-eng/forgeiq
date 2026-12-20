@@ -7,7 +7,14 @@ import { measureChangedLineCoverage, readCoverageReport, renderChangedLineCovera
 import { readGitChanges } from "@forgeiq/git";
 import { fetchGitHubPullRequest, renderGitHubPullRequestMarkdown } from "@forgeiq/github";
 import { createRepositoryContextReport, renderMarkdownReport, scanRepository } from "@forgeiq/repository-intel";
-import { OpenAICompatibleReviewProvider, renderCodeReviewMarkdown, reviewRepository } from "@forgeiq/reviewer";
+import {
+  AnthropicReviewProvider,
+  GeminiReviewProvider,
+  OpenAICompatibleReviewProvider,
+  OpenAIResponsesReviewProvider,
+  renderCodeReviewMarkdown,
+  reviewRepository
+} from "@forgeiq/reviewer";
 
 export interface CliOptions {
   command: "scan" | "analyze" | "review" | "github-pr" | "coverage";
@@ -26,6 +33,7 @@ export interface CliOptions {
   coverageReport?: string | undefined;
   minSeverity?: ReviewSeverity;
   ai: boolean;
+  provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
   model?: string;
   apiKeyEnv: string;
   baseUrl?: string;
@@ -41,7 +49,8 @@ export interface CliOptions {
 const VALUE_OPTIONS = new Set([
   "repo", "base", "head", "format", "out", "max-files", "cache-dir", "owner", "repository", "pull",
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
-  "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens"
+  "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
+  "provider"
 ]);
 
 function parseOptionalRate(value: string | undefined, label: string): number | undefined {
@@ -97,7 +106,16 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (minSeverityValue && !allowedSeverities.has(minSeverityValue as ReviewSeverity)) throw new Error("--min-severity must be critical, high, medium, low, or info.");
 
   const tokenEnv = values.get("token-env") ?? "GITHUB_TOKEN";
-  const apiKeyEnv = values.get("api-key-env") ?? "OPENAI_API_KEY";
+  const provider = (values.get("provider") ?? process.env.FORGEIQ_PROVIDER ?? "openai-compatible") as CliOptions["provider"];
+  if (!["openai-compatible", "openai-responses", "anthropic", "gemini"].includes(provider)) {
+    throw new Error("--provider must be openai-compatible, openai-responses, anthropic, or gemini.");
+  }
+  const defaultApiKeyEnv = provider === "anthropic"
+    ? "ANTHROPIC_API_KEY"
+    : provider === "gemini"
+      ? "GEMINI_API_KEY"
+      : "OPENAI_API_KEY";
+  const apiKeyEnv = values.get("api-key-env") ?? process.env.FORGEIQ_API_KEY_ENV ?? defaultApiKeyEnv;
   for (const [label, value] of [["--token-env", tokenEnv], ["--api-key-env", apiKeyEnv]] as const) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) throw new Error(`${label} must be a valid environment variable name.`);
   }
@@ -142,6 +160,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     tokenEnv,
     ...(minSeverityValue ? { minSeverity: minSeverityValue as ReviewSeverity } : {}),
     ai,
+    provider,
     ...(model ? { model } : {}),
     apiKeyEnv,
     ...(baseUrl ? { baseUrl } : {}),
@@ -173,6 +192,7 @@ function helpText(): string {
     "",
     "AI review configuration:",
     "  --ai                       Enable live specialist model review (off by default).",
+    "  --provider <name>          openai-compatible (default), openai-responses, anthropic, or gemini.",
     "  --model <name>             Model identifier; may also be set with FORGEIQ_MODEL.",
     "  --api-key-env <name>       Environment variable holding the API key (default OPENAI_API_KEY).",
     "  --base-url <url>           OpenAI-compatible API root (default https://api.openai.com/v1).",
@@ -228,18 +248,27 @@ async function run(options: CliOptions): Promise<void> {
     ? (() => {
         const apiKey = process.env[options.apiKeyEnv];
         if (!apiKey) throw new Error(`Environment variable ${options.apiKeyEnv} is not set. Set it in your shell or secret manager; do not pass API keys as command-line arguments.`);
-        return new OpenAICompatibleReviewProvider({
+        const common = {
           apiKey,
           model: options.model!,
           ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
           timeoutMs: options.timeoutMs,
           maxRetries: options.maxRetries,
           maxOutputTokens: options.maxOutputTokens,
-          structuredOutput: options.structuredOutput,
           ...(options.inputCostPerMillion !== undefined && options.outputCostPerMillion !== undefined
             ? { pricing: { inputUsdPerMillion: options.inputCostPerMillion, outputUsdPerMillion: options.outputCostPerMillion } }
             : {})
-        });
+        };
+        if (options.provider === "openai-responses") {
+          return new OpenAIResponsesReviewProvider({ ...common, structuredOutput: options.structuredOutput });
+        }
+        if (options.provider === "anthropic") {
+          return new AnthropicReviewProvider(common);
+        }
+        if (options.provider === "gemini") {
+          return new GeminiReviewProvider(common);
+        }
+        return new OpenAICompatibleReviewProvider({ ...common, structuredOutput: options.structuredOutput });
       })()
     : undefined;
   let output: string;

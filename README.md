@@ -27,7 +27,7 @@ Build status: [v0.2.1 verification report](docs/BUILD-STATUS-0.2.1.md) · [v0.2.
 
 ### AI model integration
 
-- `OpenAICompatibleReviewProvider` calls an OpenAI Chat Completions-compatible endpoint using Node's native `fetch`; no vendor SDK dependency is required.
+- Provider-native adapters cover OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini `generateContent` using Node's native `fetch`; no vendor SDK dependency is required.
 - Uses Structured Outputs with a strict JSON Schema by default, with JSON mode available for compatible gateways that do not support schema-constrained output.
 - Supports custom API base URLs, configurable model names, request timeouts, bounded retries and output-token limits.
 - API keys are read from environment variables and are never accepted as CLI argument values or included in reports.
@@ -179,8 +179,11 @@ Supported live surface:
 |---|---|---|---|
 | OpenAI-compatible endpoints | Chat Completions | Explicit `FORGEIQ_MODEL` value | Strict JSON Schema preferred; not every gateway implements it |
 | OpenAI-compatible gateways | Chat Completions | Explicit gateway model ID | `json_object` mode is available; gateway-specific schema, role, token, timeout and refusal behavior may differ |
+| OpenAI Responses | Native Responses | Explicit `FORGEIQ_MODEL` value | Structured JSON mode depends on account/model support |
+| Anthropic | Messages | Explicit Claude model ID | JSON output is provider-prompted; verify refusal and response modes per account |
+| Gemini | `generateContent` | Explicit Gemini model ID | JSON Schema support depends on model/API gateway version |
 
-Live smoke tests require HTTPS endpoints; only `localhost`/loopback gateways may use HTTP. Native Responses, Anthropic, Gemini and provider-specific SDK APIs are not yet adapters. Source disclosure to a live provider requires separate organizational approval.
+Live smoke tests require HTTPS endpoints; only `localhost`/loopback gateways may use HTTP. Supported adapters are OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini `generateContent`; provider-specific SDK adapters remain optional. Source disclosure to a live provider requires separate organizational approval.
 
 ## Programmatic usage
 

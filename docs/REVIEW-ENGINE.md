@@ -107,7 +107,7 @@ The CLI does not accept raw API-key values. Cost is reported as unknown unless b
 4. Run `pnpm --filter @forgeiq/reviewer test:live`.
 5. Record the provider, gateway label, account label, model ID, API mode, structured-output mode, precision, recall and false-positive report for each approved specialist.
 
-Only Chat Completions is currently supported. `json_schema` is preferred; `json_object` is the compatibility mode for gateways with limited structured-output support. Remote gateways must use HTTPS. Provider-neutral native APIs and provider SDK adapters are outside this gate.
+Native adapters are available for OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini `generateContent`. OpenAI modes support `json_schema` and `json_object`; Anthropic and Gemini use provider-native JSON response modes. Remote gateways must use HTTPS. Live verification remains separate for every account, model, and gateway.
 
 ## Release quality thresholds
 
