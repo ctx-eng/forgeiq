@@ -94,6 +94,17 @@ The CLI does not accept raw API-key values. Cost is reported as unknown unless b
 - The first production adapter targets OpenAI-compatible Chat Completions; a native Responses API adapter and additional provider-native adapters can be added later.
 - Secret redaction is best-effort; organizations must approve source disclosure to the selected model provider.
 - Specialist prompts improve separation of concerns but do not make the model output authoritative.
-- The current build uses mock transports; live provider interoperability still needs testing against configured accounts/models.
-- There is not yet a labeled golden dataset or precision/recall acceptance gate.
-- Live provider interoperability must be tested with each configured model/gateway; the current automated suite uses mocked HTTP transports.
+- Default CI and unit tests use mock transports and never make live model calls.
+- Live interoperability is verified only through the opt-in `test:live` command, with an explicitly named account/model and an external redacted fixture.
+- The repository includes a small human-reviewed synthetic golden corpus. Precision, recall and false-positive metrics are reported per specialist through `calculateQualityMetrics`.
+- Live provider interoperability must be tested separately for each configured account, model and gateway.
+
+## Live and quality gate procedure
+
+1. Use a synthetic or redacted fixture outside the repository. Do not place real source, tokens or provider credentials in repository files.
+2. Store the API key in a secret manager or environment variable; use `FORGEIQ_LIVE_KEY_ENV` to select the variable name.
+3. Set `FORGEIQ_LIVE_SMOKE=1`, `FORGEIQ_LIVE_ACCOUNT`, `FORGEIQ_MODEL`, and `FORGEIQ_LIVE_FIXTURE` explicitly.
+4. Run `pnpm --filter @forgeiq/reviewer test:live`.
+5. Record the provider, account label, model ID, API mode, precision, recall and false-positive report for each approved specialist.
+
+Only Chat Completions is currently supported. `json_schema` is preferred; `json_object` is the compatibility mode for gateways with limited structured-output support. Remote gateways must use HTTPS. Provider-neutral native APIs and provider SDK adapters are outside this gate.
