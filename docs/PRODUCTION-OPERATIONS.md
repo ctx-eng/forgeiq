@@ -37,6 +37,28 @@ Deploy the separate `forgeiq-github-review-worker` Render worker from `apps/work
 | `FORGEIQ_WORKER_ID` | no | generated UUID | Stable or instance-specific worker identity |
 
 Each secret may also be supplied as a mounted file with an environment variable ending in `_FILE`.
+
+### Optional hosted AI review
+
+By default the worker publishes deterministic findings only. Setting `FORGEIQ_WORKER_AI_REVIEW=true` opts the worker into the specialist AI review passes used by the CLI, subject to an approved source-code disclosure policy and the evaluation gate in the gap register. The API key is referenced by variable name and resolved through `SecretManager`, so `FORGEIQ_WORKER_AI_API_KEY_ENV` may also point at a `<NAME>_FILE` mounted secret.
+
+| Variable | Required when enabled | Default | Purpose |
+|---|---:|---:|---|
+| `FORGEIQ_WORKER_AI_REVIEW` | yes | disabled | Set `true` to enable hosted AI review |
+| `FORGEIQ_WORKER_AI_MODEL` | yes | none | Model identifier sent to the provider |
+| `FORGEIQ_WORKER_AI_PROVIDER` | no | `openai-compatible` | `openai-compatible`, `openai-responses`, `anthropic`, or `gemini` |
+| `FORGEIQ_WORKER_AI_API_KEY_ENV` | no | provider default (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`) | Name of the environment variable or mounted secret holding the API key |
+| `FORGEIQ_WORKER_AI_BASE_URL` | no | provider default | Provider API root override |
+| `FORGEIQ_WORKER_AI_MAX_MODEL_CALLS` | no | `5` | Specialist passes per review, 1–5 |
+| `FORGEIQ_WORKER_AI_SPECIALISTS` | no | all five | Comma-separated subset of `security,correctness,reliability,performance,testing` |
+| `FORGEIQ_WORKER_AI_TIMEOUT_MS` | no | `45000` | Per-request timeout, 1000–180000 |
+| `FORGEIQ_WORKER_AI_MAX_RETRIES` | no | `2` | Retry limit, 0–5 |
+| `FORGEIQ_WORKER_AI_MAX_OUTPUT_TOKENS` | no | `2500` | Maximum model output tokens, 128–16000 |
+| `FORGEIQ_WORKER_AI_STRUCTURED_OUTPUT` | no | `json_schema` | `json_schema` or `json_object` |
+| `FORGEIQ_MAX_AI_FILES` / `FORGEIQ_MAX_AI_CONTEXT_FILES` / `FORGEIQ_MAX_AI_INPUT_CHARS` | no | `20` / `40` / `400000` | Aggregate model input budget, shared with the CLI |
+
+Model usage and per-pass failures are recorded in the review result's `modelUsage` and `warnings`; deterministic findings are always preserved when a provider pass fails.
+
 The worker applies the same migrations used by the webhook, with a transaction advisory lock. `SIGINT`
 and `SIGTERM` stop new claims, wait for an in-flight claim to finish, close the PostgreSQL pool, and exit.
 If shutdown interrupts processing, the existing lease and heartbeat semantics allow another worker to reclaim

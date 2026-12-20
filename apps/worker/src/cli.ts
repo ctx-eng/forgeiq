@@ -15,6 +15,8 @@ import {
 } from "@forgeiq/github";
 import { scanRepository } from "@forgeiq/repository-intel";
 import { reviewRepository } from "@forgeiq/reviewer";
+import type { ReviewModelProvider } from "@forgeiq/reviewer";
+import { createWorkerReviewProvider, loadWorkerAiReviewConfig, type WorkerAiReviewConfig } from "./ai-review.js";
 import { databaseSslConfiguration, loadWorkerConfig } from "./config.js";
 import { GitHubReviewWorkerLoop } from "./loop.js";
 
@@ -57,8 +59,17 @@ try {
   process.exit(1);
 }
 
+let aiReview: WorkerAiReviewConfig | undefined;
+try {
+  aiReview = loadWorkerAiReviewConfig();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Invalid worker AI review configuration.");
+  process.exit(1);
+}
+
 let appId: string;
 let privateKey: string;
+let reviewProvider: ReviewModelProvider | undefined;
 try {
   const secretManager = new EnvironmentSecretManager({
     audit: (name, operation) => {
@@ -67,11 +78,15 @@ try {
   });
   appId = await secretManager.getSecret(GITHUB_APP_SECRET_NAMES.appId);
   privateKey = await secretManager.getSecret(GITHUB_APP_SECRET_NAMES.privateKey);
+  if (aiReview) {
+    const apiKey = await secretManager.getSecret(aiReview.apiKeyEnv);
+    reviewProvider = createWorkerReviewProvider(aiReview, apiKey);
+  }
 } catch (error) {
   if (error instanceof SecretManagerError) {
     console.error(error.message);
   } else {
-    console.error("Unable to load the GitHub App credentials.");
+    console.error("Unable to load the GitHub App credentials or the configured AI review API key.");
   }
   process.exit(1);
 }
@@ -111,7 +126,13 @@ const analyze = createIsolatedGitHubPullRequestAnalyzer({
       maxFiles: config.maxFiles,
       cache: true
     });
-    return reviewRepository(index, changes);
+    if (!aiReview || !reviewProvider) return reviewRepository(index, changes);
+    return reviewRepository(index, changes, {
+      provider: reviewProvider,
+      maxModelCalls: aiReview.maxModelCalls,
+      ...(aiReview.specialists ? { specialists: aiReview.specialists } : {}),
+      budget: aiReview.budget
+    });
   }
 });
 
@@ -172,6 +193,9 @@ console.log(JSON.stringify({
   workerId,
   leaseMs: config.leaseMs,
   heartbeatIntervalMs: config.heartbeatIntervalMs,
-  pollIntervalMs: config.pollIntervalMs
+  pollIntervalMs: config.pollIntervalMs,
+  aiReview: aiReview
+    ? { enabled: true, provider: aiReview.provider, model: aiReview.model, specialists: aiReview.specialists ?? "all" }
+    : { enabled: false }
 }));
 await loop.run();
