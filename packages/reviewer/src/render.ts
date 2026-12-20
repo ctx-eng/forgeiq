@@ -69,6 +69,16 @@ export function renderCodeReviewMarkdown(result: CodeReviewResult): string {
     }
     lines.push("");
   }
+  const evaluation = result.policyEvaluation;
+  if (evaluation) {
+    lines.push("## Architecture Policies", "");
+    lines.push(`Evaluated ${evaluation.evaluatedPolicies} polic${evaluation.evaluatedPolicies === 1 ? "y" : "ies"}: ${evaluation.violations.length} violation(s), ${evaluation.suppressed.length} suppressed.`, "");
+    for (const violation of evaluation.violations) {
+      lines.push(`- **[${violation.severity}]** \`${violation.policyId}\` (${violation.ruleType}) — ${escapeMarkdown(violation.message)}`);
+      lines.push(`  - Evidence: \`${escapeMarkdown(violation.evidence)}\` · Location: \`${escapeMarkdown(violation.path)}\``);
+    }
+    if (evaluation.violations.length === 0) lines.push("No policy violations detected.", "");
+  }
   lines.push("## Warnings", "");
   if (result.warnings.length === 0) lines.push("None.", "");
   else for (const warning of result.warnings) lines.push(`- ${escapeMarkdown(warning)}`);

@@ -18,3 +18,9 @@ export {
   typescriptAdapter
 } from "./languages/index.js";
 export type { LanguageAdapter, LanguageIndexInput, LanguageResolutionContext } from "./languages/index.js";
+export {
+  evaluateArchitecturePolicies,
+  globMatch,
+  parseArchitecturePolicyDocument,
+  readArchitecturePolicyDocument
+} from "./policies/index.js";

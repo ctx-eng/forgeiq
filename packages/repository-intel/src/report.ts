@@ -1,12 +1,14 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type {
+  ArchitecturePolicyDocument,
   ChangedFile,
   FileContext,
   GitChangeSet,
   RepositoryContextReport,
   RepositoryIndex
 } from "@forgeiq/contracts";
+import { evaluateArchitecturePolicies } from "./policies/index.js";
 import { findRelatedTests } from "./test-mapper.js";
 
 async function getExcerpts(
@@ -72,9 +74,15 @@ function collectImpactedFiles(
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
+export interface RepositoryContextReportOptions {
+  /** Optional architecture policy document evaluated against the full repository graph. */
+  policies?: ArchitecturePolicyDocument;
+}
+
 export async function createRepositoryContextReport(
   index: RepositoryIndex,
-  changeSet: GitChangeSet
+  changeSet: GitChangeSet,
+  options: RepositoryContextReportOptions = {}
 ): Promise<RepositoryContextReport> {
   const forward = new Map(index.files.map((file) => [file.path, new Set(file.resolvedImports)]));
   const reverse = new Map<string, Set<string>>();
@@ -130,6 +138,19 @@ export async function createRepositoryContextReport(
   }
   if (coverage?.fileLimitReached) warnings.push("The source-file walk reached its configured maximum, so language coverage may be incomplete.");
 
+  const policyEvaluation = options.policies
+    ? evaluateArchitecturePolicies(index, options.policies)
+    : undefined;
+  if (policyEvaluation) {
+    warnings.push(...policyEvaluation.warnings);
+    if (policyEvaluation.violations.length > 0) {
+      warnings.push(`Architecture policies reported ${policyEvaluation.violations.length} violation(s) across ${policyEvaluation.evaluatedPolicies} evaluated polic${policyEvaluation.evaluatedPolicies === 1 ? "y" : "ies"}.`);
+    }
+    if (policyEvaluation.suppressed.length > 0) {
+      warnings.push(`${policyEvaluation.suppressed.length} policy violation(s) were suppressed by explicit exemptions.`);
+    }
+  }
+
   return {
     schemaVersion: "0.1.1",
     generatedAt: new Date().toISOString(),
@@ -163,6 +184,7 @@ export async function createRepositoryContextReport(
     changedFiles: changedContexts,
     impactedFiles,
     languageCoverage: index.languageCoverage,
+    ...(policyEvaluation ? { policyEvaluation } : {}),
     warnings,
     inventory: index.files.map((file) => ({
       path: file.path,
@@ -275,6 +297,30 @@ export function renderMarkdownReport(report: RepositoryContextReport): string {
     }
     if (coverage.oversizedSkipped > 0) lines.push("", `- ${coverage.oversizedSkipped} recognized source file(s) were skipped for exceeding the size limit.`);
     if (coverage.fileLimitReached) lines.push("", "- The file walk reached its configured maximum; coverage may be incomplete.");
+  }
+
+  const policyEvaluation = report.policyEvaluation;
+  lines.push("", "## Architecture policies", "");
+  if (!policyEvaluation) {
+    lines.push("No architecture policy document was supplied.");
+  } else {
+    lines.push(`Evaluated ${policyEvaluation.evaluatedPolicies} polic${policyEvaluation.evaluatedPolicies === 1 ? "y" : "ies"}.`, "");
+    if (policyEvaluation.violations.length === 0) {
+      lines.push("No policy violations detected.");
+    } else {
+      for (const violation of policyEvaluation.violations) {
+        lines.push(`- **[${violation.severity}]** \`${violation.policyId}\` (${violation.ruleType}) — ${violation.message}`);
+        lines.push(`  - Evidence: \`${violation.evidence}\``);
+        lines.push(`  - Location: \`${violation.path}\``);
+        lines.push(`  - Recommendation: ${violation.recommendation}`);
+      }
+    }
+    if (policyEvaluation.suppressed.length > 0) {
+      lines.push("", "Suppressed by exemption:", "");
+      for (const suppression of policyEvaluation.suppressed) {
+        lines.push(`- \`${suppression.policyId}\` (${suppression.fingerprint}) — ${suppression.reason} (actor: ${suppression.actor}${suppression.expires ? `, expires: ${suppression.expires}` : ", no expiry"})`);
+      }
+    }
   }
 
   lines.push("", "## Warnings", "");

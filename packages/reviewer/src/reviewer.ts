@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type {
+  ArchitecturePolicyDocument,
   CodeReviewResult,
   ReviewFinding,
   ReviewSeverityCounts,
@@ -28,6 +29,8 @@ function compareFindings(a: ReviewFinding, b: ReviewFinding): number {
 
 export interface ReviewRepositoryOptions extends ReviewOptions {
   maxFindings?: number;
+  /** Optional architecture policy document evaluated against the full repository graph. */
+  policies?: ArchitecturePolicyDocument;
 }
 
 export async function reviewRepository(
@@ -35,7 +38,9 @@ export async function reviewRepository(
   changeSet: GitChangeSet,
   options: ReviewRepositoryOptions = {}
 ): Promise<CodeReviewResult> {
-  const contextReport = await createRepositoryContextReport(index, changeSet);
+  const contextReport = await createRepositoryContextReport(index, changeSet, {
+    ...(options.policies ? { policies: options.policies } : {})
+  });
   const filesByPath = new Map(index.files.map((file) => [file.path, file]));
   const contexts: ChangedSourceContext[] = [];
   let filesSkipped = 0;
@@ -175,6 +180,7 @@ export async function reviewRepository(
     },
     findings,
     modelUsage: summarizeModelUsage(modelUsage),
+    ...(contextReport.policyEvaluation ? { policyEvaluation: contextReport.policyEvaluation } : {}),
     warnings
   };
   return result;

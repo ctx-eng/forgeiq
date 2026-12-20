@@ -138,7 +138,14 @@ pnpm review -- --repo . --ai --model "<your-model-id>" \
 pnpm review -- --repo . --ai --model "<your-model-id>" \
   --max-model-calls 2 \
   --input-cost-per-1m 2.00 --output-cost-per-1m 8.00
+
+# Evaluate an architecture policy document against the repository graph.
+pnpm scan -- --repo . --policy ./forgeiq.architecture-policy.json
 ```
+
+### Architecture policies
+
+`--policy <path>` accepts a version-1 JSON document evaluated deterministically against the indexed dependency graph on `scan`, `analyze` and `review`. Rule types: `forbidden-file-import` and `forbidden-package-dependency` (path/package glob pairs) and `dependency-cycle` (workspace packages by default, or file-level via `scope: "files"` with an optional path glob). Each policy has a stable ID, severity, and optional exemptions that require an `actor` and `reason` plus an optional `expires` date; expired exemptions report the violation again. Violations carry stable edge-based fingerprints and appear in a dedicated report section — they are repository-wide, not limited to changed files.
 
 Never pass API keys directly as CLI values or commit them. Use a secret manager or environment injection. When `--ai` is enabled, changed source and bounded related repository context are sent to the configured model endpoint after best-effort secret redaction. Review your organization's source-code disclosure policy before enabling external model calls.
 

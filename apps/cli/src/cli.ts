@@ -6,7 +6,7 @@ import type { OutputFormat, GitChangeSet, ReviewSeverity } from "@forgeiq/contra
 import { measureChangedLineCoverage, readCoverageReport, renderChangedLineCoverageMarkdown, renderCoverageMarkdown } from "@forgeiq/coverage";
 import { readGitChanges } from "@forgeiq/git";
 import { fetchGitHubPullRequest, renderGitHubPullRequestMarkdown } from "@forgeiq/github";
-import { createRepositoryContextReport, renderMarkdownReport, scanRepository } from "@forgeiq/repository-intel";
+import { createRepositoryContextReport, readArchitecturePolicyDocument, renderMarkdownReport, scanRepository } from "@forgeiq/repository-intel";
 import {
   AnthropicReviewProvider,
   GeminiReviewProvider,
@@ -47,6 +47,7 @@ export interface CliOptions {
   timeoutMs: number;
   maxRetries: number;
   structuredOutput: "json_schema" | "json_object";
+  policy?: string;
 }
 
 const VALUE_OPTIONS = new Set([
@@ -54,7 +55,7 @@ const VALUE_OPTIONS = new Set([
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
   "max-ai-files", "max-ai-context-files", "max-ai-input-chars",
-  "provider"
+  "provider", "policy"
 ]);
 
 function parseOptionalRate(value: string | undefined, label: string): number | undefined {
@@ -99,6 +100,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if ((base && !head) || (!base && head)) throw new Error("Provide both --base and --head, or neither.");
   if (commandToken === "scan" && (base || head)) throw new Error("The scan command does not accept --base or --head; use analyze or review.");
   if (commandToken === "github-pr" && (base || head)) throw new Error("The github-pr command does not accept --base or --head.");
+  if ((commandToken === "github-pr" || commandToken === "coverage") && values.has("policy")) {
+    throw new Error(`The ${commandToken} command does not accept --policy.`);
+  }
 
   const pullNumber = values.has("pull") ? Number(values.get("pull")) : undefined;
   if (commandToken === "github-pr" && (!values.get("owner") || !values.get("repository") || !Number.isSafeInteger(pullNumber) || (pullNumber ?? 0) < 1)) {
@@ -187,7 +191,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     structuredOutput,
     ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
     ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
-    coverageReport: values.get("coverage-report") ?? undefined
+    coverageReport: values.get("coverage-report") ?? undefined,
+    ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
 
@@ -226,6 +231,9 @@ function helpText(): string {
     "Coverage configuration:",
     "  --coverage-report <path>   Path to coverage report (LCOV or Istanbul JSON).",
     "",
+    "Architecture policies:",
+    "  --policy <path>            JSON policy document (version 1) evaluated against the repository graph.",
+    "",
     "Security: API keys are read from environment variables, never CLI values or report files.",
     "The review engine validates each model finding against changed lines and exact source evidence.",
     ""
@@ -257,6 +265,7 @@ async function run(options: CliOptions): Promise<void> {
     ? await readGitChanges(options.repo, { ...(options.base ? { base: options.base } : {}), ...(options.head ? { head: options.head } : {}) })
     : null;
   const scanRoot = changes?.repositoryRoot ?? options.repo;
+  const policies = options.policy ? await readArchitecturePolicyDocument(options.policy) : undefined;
   const index = await scanRepository(scanRoot, {
     maxFiles: options.maxFiles,
     cache: !options.noCache,
@@ -300,13 +309,16 @@ async function run(options: CliOptions): Promise<void> {
         maxRelatedContextFiles: options.maxAiContextFiles,
         maxInputCharacters: options.maxAiInputChars
       },
-      ...(provider ? { provider } : {})
+      ...(provider ? { provider } : {}),
+      ...(policies ? { policies } : {})
     });
     output = options.format === "json"
       ? `${JSON.stringify(report, null, 2)}\n`
       : renderCodeReviewMarkdown(report as Awaited<ReturnType<typeof reviewRepository>>);
   } else {
-    const report = await createRepositoryContextReport(index, effectiveChanges);
+    const report = await createRepositoryContextReport(index, effectiveChanges, {
+      ...(policies ? { policies } : {})
+    });
     output = options.format === "json"
       ? `${JSON.stringify(report, null, 2)}\n`
       : renderMarkdownReport(report as Awaited<ReturnType<typeof createRepositoryContextReport>>);
