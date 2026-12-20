@@ -162,7 +162,9 @@ FORGEIQ_LIVE_FIXTURE="/outside/the/repository/redacted-fixture.json" \
 pnpm --filter @forgeiq/reviewer test:live
 ```
 
-Set the selected key environment variable (for example `OPENAI_API_KEY`) in the shell or secret manager. The fixture is a local, redacted JSON file outside the repository. It must contain `{ "cases": [{ "specialist": "security|correctness|reliability|performance|testing", "source": "<synthetic redacted source>", "expectedFindings": [...], "falsePositiveLabels": [...] }] }`. Live runs report precision, recall and false-positive counts per specialist, but never print API keys, provider responses, source text or fixture contents.
+Set the selected key environment variable (for example `OPENAI_API_KEY`) in the shell or secret manager. The fixture is a local, redacted JSON file outside the repository. It must contain `{ "cases": [{ "id": "<unique-case-id>", "specialist": "security|correctness|reliability|performance|testing", "source": "<synthetic redacted source>", "expectedFindings": [...], "falsePositiveLabels": [...] }] }`. Live runs report precision, recall and false-positive counts per specialist, but never print API keys, provider responses, source text or fixture contents.
+
+Live release quality defaults to at least 80% precision and recall with no more than one false positive per specialist and in the aggregate. The gate fails unless the external fixture covers every specialist and all thresholds pass. Threshold overrides must be explicitly approved for a release and use `FORGEIQ_MIN_LIVE_PRECISION`, `FORGEIQ_MIN_LIVE_RECALL`, and `FORGEIQ_MAX_LIVE_FALSE_POSITIVES`.
 
 The human-reviewed repository corpus is exported by `@forgeiq/reviewer` as `GOLDEN_REVIEW_CORPUS`. It contains small synthetic redacted examples and explicit false-positive labels. It is evaluated with `calculateQualityMetrics(corpus, reviewResults)` and rendered with `formatQualityReport(result)`.
 

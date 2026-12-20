@@ -105,6 +105,20 @@ The CLI does not accept raw API-key values. Cost is reported as unknown unless b
 2. Store the API key in a secret manager or environment variable; use `FORGEIQ_LIVE_KEY_ENV` to select the variable name.
 3. Set `FORGEIQ_LIVE_SMOKE=1`, `FORGEIQ_LIVE_ACCOUNT`, `FORGEIQ_MODEL`, and `FORGEIQ_LIVE_FIXTURE` explicitly.
 4. Run `pnpm --filter @forgeiq/reviewer test:live`.
-5. Record the provider, account label, model ID, API mode, precision, recall and false-positive report for each approved specialist.
+5. Record the provider, gateway label, account label, model ID, API mode, structured-output mode, precision, recall and false-positive report for each approved specialist.
 
 Only Chat Completions is currently supported. `json_schema` is preferred; `json_object` is the compatibility mode for gateways with limited structured-output support. Remote gateways must use HTTPS. Provider-neutral native APIs and provider SDK adapters are outside this gate.
+
+## Release quality thresholds
+
+An approved live account/model/gateway combination is releasable only when every specialist and the aggregate meet all of these thresholds:
+
+| Metric | Release minimum |
+|---|---:|
+| Precision | 80% |
+| Recall | 80% |
+| False positives | 1 or fewer per specialist and aggregate |
+
+The live gate is fail-closed. Override only during an explicitly approved release-policy change with `FORGEIQ_MIN_LIVE_PRECISION`, `FORGEIQ_MIN_LIVE_RECALL`, and `FORGEIQ_MAX_LIVE_FALSE_POSITIVES`; defaults are 0.80, 0.80, and 1.
+
+Before release, create an external redacted fixture that includes at least one case for security, correctness, reliability, performance, and testing. Run it for every approved account/model/gateway combination, and retain the report outside the repository with the account label and model ID. Do not commit API keys, provider responses, source text, or fixture data.
