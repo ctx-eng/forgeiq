@@ -330,3 +330,121 @@ test("lists dead letters and allows an explicit replay", async () => {
   assert.equal(deadLetters[0]?.invalidPayload, undefined);
   assert.equal(await queue.requeueDeadLetter("17"), true);
 });
+
+test("retention dry run reports eligible rows without mutating anything", async () => {
+  const pool = new FakePool((sql) => {
+    if (sql.includes("AS completed_jobs")) {
+      return rows([{ completed_jobs: "7", dead_letter_jobs: "3", deliveries: "2" }]);
+    }
+    return rows();
+  });
+  const report = await new PostgresGitHubReviewQueue(pool).runRetention({ operator: "ops-1" });
+
+  assert.equal(report.dryRun, true);
+  assert.equal(report.operator, "ops-1");
+  assert.deepEqual(report.eligible, { completedJobs: 7, deadLetterJobs: 3, deliveries: 2 });
+  assert.deepEqual(report.deleted, { completedJobs: 0, deadLetterJobs: 0, deliveries: 0 });
+  assert.equal(report.batches, 0);
+  assert.equal(pool.calls.some((call) => call.sql === "BEGIN" || /DELETE FROM/.test(call.sql)), false);
+});
+
+test("retention deletes expired rows in safe order with archive hook and metrics", async () => {
+  let completedSelects = 0;
+  let deadLetterSelects = 0;
+  let deliverySelects = 0;
+  const archived: string[] = [];
+  const pool = new FakePool((sql, values) => {
+    if (sql.includes("AS completed_jobs")) {
+      return rows([{ completed_jobs: "2", dead_letter_jobs: "1", deliveries: "1" }]);
+    }
+    if (sql.includes("state = 'completed'") && sql.includes("SELECT id, delivery_id, payload")) {
+      completedSelects += 1;
+      return completedSelects === 1
+        ? rows([
+            { id: "11", delivery_id: "d-old-1", payload: job(), completed_at: new Date() },
+            { id: "12", delivery_id: "d-old-2", payload: job(), completed_at: new Date() }
+          ])
+        : rows();
+    }
+    if (sql.includes("state = 'dead_letter'") && sql.includes("SELECT id, delivery_id, payload")) {
+      deadLetterSelects += 1;
+      return deadLetterSelects === 1
+        ? rows([{ id: "21", delivery_id: "d-dead", payload: job(), dead_lettered_at: new Date(), last_error_code: "HTTP_5XX" }])
+        : rows();
+    }
+    if (sql.includes("FROM forgeiq_github_webhook_deliveries d") && sql.includes("SELECT d.delivery_id")) {
+      deliverySelects += 1;
+      return deliverySelects === 1
+        ? rows([{ delivery_id: "d-orphan", received_at: new Date() }])
+        : rows();
+    }
+    if (sql.includes("DELETE FROM")) {
+      return { rows: [], rowCount: Array.isArray(values[0]) ? values[0].length : 0 };
+    }
+    return rows();
+  });
+  const queue = new PostgresGitHubReviewQueue(pool);
+  const report = await queue.runRetention({
+    dryRun: false,
+    operator: "ops-1",
+    batchSize: 500,
+    archive: async (batch) => { archived.push(batch.category); }
+  });
+
+  assert.equal(report.dryRun, false);
+  assert.deepEqual(report.deleted, { completedJobs: 2, deadLetterJobs: 1, deliveries: 1 });
+  assert.equal(report.batches, 2);
+  assert.equal(report.truncated, false);
+  assert.deepEqual(archived.slice(0, 3), ["completed_jobs", "dead_letter_jobs", "deliveries"]);
+
+  const sqlSequence = pool.calls.map((call) => call.sql);
+  const firstJobDelete = sqlSequence.findIndex((sql) => sql.includes("DELETE FROM forgeiq_github_review_jobs"));
+  const deliverySelect = sqlSequence.findIndex((sql) => sql.includes("SELECT d.delivery_id"));
+  assert.ok(firstJobDelete >= 0 && deliverySelect > firstJobDelete);
+  assert.ok(pool.calls.some((call) => call.sql.includes("forgeiq_github_review_observations") && call.values.includes("retention_rows_deleted")));
+});
+
+test("retention preserves the dedup window and never targets active states", async () => {
+  const pool = new FakePool((sql) => {
+    if (sql.includes("AS completed_jobs")) return rows([{ completed_jobs: "0", dead_letter_jobs: "0", deliveries: "0" }]);
+    return rows();
+  });
+  await new PostgresGitHubReviewQueue(pool).runRetention({ dryRun: false, deliveryRetentionDays: 45 });
+
+  const selects = pool.calls.filter((call) => call.sql.includes("SELECT"));
+  for (const call of selects) {
+    assert.doesNotMatch(call.sql, /state = '(queued|leased)'/);
+    assert.match(call.sql, /INTERVAL '1 day'/);
+  }
+  const deliverySelect = pool.calls.find((call) => call.sql.includes("SELECT d.delivery_id"));
+  assert.ok(deliverySelect);
+  assert.deepEqual(deliverySelect.values, [45, 1000]);
+});
+
+test("retention rolls back a batch when the archive hook fails", async () => {
+  const pool = new FakePool((sql) => {
+    if (sql.includes("AS completed_jobs")) return rows([{ completed_jobs: "1", dead_letter_jobs: "0", deliveries: "0" }]);
+    if (sql.includes("SELECT id, delivery_id, payload")) {
+      return rows([{ id: "11", delivery_id: "d-old", payload: job(), completed_at: new Date() }]);
+    }
+    return rows();
+  });
+  const queue = new PostgresGitHubReviewQueue(pool);
+
+  await assert.rejects(
+    queue.runRetention({
+      dryRun: false,
+      archive: async () => { throw new Error("archive backend unavailable"); }
+    }),
+    /archive backend unavailable/
+  );
+  assert.equal(pool.calls.at(-1)?.sql, "ROLLBACK");
+});
+
+test("retention rejects invalid options and operator identity", async () => {
+  const pool = new FakePool(() => rows());
+  const queue = new PostgresGitHubReviewQueue(pool);
+  await assert.rejects(queue.runRetention({ completedJobRetentionDays: 0 }), /retention days/);
+  await assert.rejects(queue.runRetention({ batchSize: 20_000 }), /batch limit/);
+  await assert.rejects(queue.runRetention({ operator: "bad operator!" }), /workerId/);
+});

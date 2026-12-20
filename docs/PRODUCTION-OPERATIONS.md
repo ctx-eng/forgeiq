@@ -102,6 +102,29 @@ Every heartbeat, acknowledgement and retry must use the claimed fencing token. O
 
 Keep completed and dead-letter rows for an initial 30-day audit window. Before a purge, export and archive rows where required by incident or compliance policy.
 
+The worker image includes an operator retention command. It defaults to a dry run that reports eligible row counts without mutating anything; pass `--apply` to delete. Each batch runs in its own transaction, deletes at most `--batch-size` rows per category, and removes job rows before orphaned delivery rows so dependent records are deleted in safe order.
+
+```bash
+# Dry run: report what would be deleted.
+pnpm --filter @forgeiq/worker retention -- \
+  --operator "<operator-id>" \
+  --retention-days 30 \
+  --dead-letter-days 30 \
+  --delivery-days 30 \
+  --batch-size 1000 \
+  --max-batches 100 \
+  --archive-file /secure/operator/retention-archive.jsonl
+
+# Apply the same run.
+pnpm --filter @forgeiq/worker retention -- --apply --operator "<operator-id>" --archive-file /secure/operator/retention-archive.jsonl
+```
+
+Inside a deployed worker container, run `node dist/retention-cli.js` with the same flags; it requires only `FORGEIQ_POSTGRES_URL` (plus the usual `FORGEIQ_POSTGRES_*` pool/SSL settings) and never loads GitHub App credentials. `--archive-file` appends one JSON line per batch with the rows selected for deletion before they are removed; keep the file in the approved archive location. The command prints a JSON report with eligible/deleted counts, batch count, retention windows and operator identity, and exits non-zero when `--max-batches` truncates a run — rerun to continue.
+
+Delivery rows are only removed after `--delivery-days` (default 30) **and** only when no job references them, which preserves the webhook deduplication window. Queued, leased and recently finished rows are never selected. Deletion counts are recorded as `retention_rows_deleted` operational observations for metrics.
+
+For a manual break-glass purge, review row counts and take a backup first:
+
 ```sql
 -- Run in a transaction from an operator window.
 DELETE FROM forgeiq_github_review_jobs
@@ -186,6 +209,11 @@ lifecycle counters and structured logs. Observer events contain only delivery ID
 repository, PR number, worker ID, attempt and fixed outcome names; do not attach request/job bodies,
 exception messages, token material, private keys or secret values. Delivery IDs are log correlation
 fields, not metric labels, to avoid unbounded metric cardinality.
+
+Configure `FORGEIQ_METRICS_BEARER_TOKEN` for the webhook deployment and scrape `/metrics` with
+`Authorization: Bearer <token>`. The webhook refuses unauthenticated or incorrect-token metrics requests
+while `/healthz` and `/readyz` remain available to the orchestrator. Worker IDs are not exported as
+Prometheus labels; only an aggregate last-heartbeat timestamp is retained in the webhook process.
 
 Import `observability/grafana-dashboard.json` and configure `observability/prometheus-alerts.yml`.
 Restrict `/metrics` to the monitoring network. The supplied alert rules cover webhook unavailability,

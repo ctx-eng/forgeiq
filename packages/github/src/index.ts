@@ -80,7 +80,13 @@ export type {
   ClaimedGitHubReviewJob,
   DeadLetteredGitHubReviewJob
 } from "./queue.js";
-export type { GitHubReviewQueueOperationalSnapshot } from "./queue.js";
+export type {
+  GitHubReviewQueueOperationalSnapshot,
+  GitHubReviewRetentionCategory,
+  GitHubReviewRetentionArchiveBatch,
+  GitHubReviewRetentionOptions,
+  GitHubReviewRetentionReport
+} from "./queue.js";
 
 export type {
   GitHubReviewCorrelation,
