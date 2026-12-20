@@ -15,7 +15,8 @@
     "analyze": "pnpm --filter @forgeiq/cli start -- analyze",
     "scan": "pnpm --filter @forgeiq/cli start -- scan",
     "github-pr": "pnpm --filter @forgeiq/cli start -- github-pr",
-    "review": "pnpm --filter @forgeiq/cli start -- review"
+    "review": "pnpm --filter @forgeiq/cli start -- review",
+    "db:migrate": "./scripts/migrate-postgres.sh"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
