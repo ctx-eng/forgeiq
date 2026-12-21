@@ -1,19 +1,24 @@
 import type { RunGitHubReviewWorkerOnceResult } from "@forgeiq/github";
 
-export interface GitHubReviewWorkerLoopOptions {
-  runOnce: () => Promise<RunGitHubReviewWorkerOnceResult>;
+export interface WorkerLoopOptions<T = RunGitHubReviewWorkerOnceResult> {
+  runOnce: () => Promise<T>;
   pollIntervalMs: number;
   onError?: (error: unknown) => void;
   setTimeout?: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
   clearTimeout?: (timer: ReturnType<typeof setTimeout>) => void;
 }
 
-export class GitHubReviewWorkerLoop {
+/**
+ * Generic periodic worker loop: runs `runOnce` then sleeps `pollIntervalMs`,
+ * repeating until `stop()` is called. Used for both the PR-review queue
+ * worker and the remediation sweep.
+ */
+export class WorkerLoop<T = RunGitHubReviewWorkerOnceResult> {
   private stopping = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private inFlight: Promise<RunGitHubReviewWorkerOnceResult> | undefined;
+  private inFlight: Promise<T> | undefined;
 
-  constructor(private readonly options: GitHubReviewWorkerLoopOptions) {}
+  constructor(private readonly options: WorkerLoopOptions<T>) {}
 
   stop(): void {
     this.stopping = true;
@@ -48,3 +53,7 @@ export class GitHubReviewWorkerLoop {
     }
   }
 }
+
+/** Backwards-compatible alias for the PR-review worker loop. */
+export interface GitHubReviewWorkerLoopOptions extends WorkerLoopOptions {}
+export class GitHubReviewWorkerLoop extends WorkerLoop {}

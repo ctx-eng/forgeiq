@@ -34,6 +34,9 @@ export type { IndependentReviewContext } from "./review.js";
 export { runRemediationPipeline, LOCKFILE_PATHS } from "./pipeline.js";
 export type { RemediationExecutionCheck, RemediationLockfileRegeneration, RemediationPipelineResult, RunRemediationOptions } from "./pipeline.js";
 
+export { loadRemediationWorkspaceFiles, runRemediationSweep } from "./sweep.js";
+export type { RemediationSweepOptions, RemediationSweepResult } from "./sweep.js";
+
 export { buildRemediationBatchReport, jobToJson, renderRemediationBatchMarkdown } from "./report.js";
 export type { RemediationBatchReport } from "./report.js";
 

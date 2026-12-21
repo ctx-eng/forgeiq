@@ -21,18 +21,16 @@ import {
   type MalwareBlocklistEntry
 } from "@forgeiq/security";
 import {
-  buildRemediationBatchReport,
   createAiPatchGenerator,
   DEFAULT_REMEDIATION_POLICY,
   DockerSandboxExecutor,
   dockerAvailable,
   InMemoryRemediationJobStore,
   JsonlRemediationJobStore,
-  LOCKFILE_PATHS,
   PostgresRemediationJobStore,
   publishRemediationJob,
   renderRemediationBatchMarkdown,
-  runRemediationPipeline,
+  runRemediationSweep,
   transition,
   type RemediationExecutionCheck,
   type RemediationJob,
@@ -503,49 +501,6 @@ async function run(options: CliOptions): Promise<void> {
     try {
       const repository = `${options.owner}/${options.repository}`;
       const codePatchEnabled = options.allowCodePatch && options.ai;
-      const stored = await store.listByRepository(repository);
-      const candidates = stored.filter((finding) =>
-        (finding.status === "open" || finding.status === "triaged")
-        && (finding.category === "dependency"
-          || (codePatchEnabled && (finding.category === "code-security" || finding.category === "code-quality")))
-        && (finding.category === "dependency" ? typeof finding.evidence.fixedVersion === "string" : true)
-        && (!options.finding || finding.fingerprint === options.finding)
-      );
-      if (options.finding && candidates.length === 0) {
-        throw new Error(`Finding '${options.finding}' was not found or is not an open dependency finding with a fixed version.`);
-      }
-      if (candidates.length === 0) {
-        process.stdout.write(`No remediable dependency findings for ${repository}.\n`);
-        return;
-      }
-      const inventory = await collectNpmDependencyInventory(options.repo);
-      const manifestPaths = [...new Set(inventory.flatMap((m) => m.dependencies.map((d) => d.manifestPath)))];
-      const files: Record<string, string> = {};
-      for (const manifestPath of manifestPaths) {
-        files[manifestPath] = await readFile(path.join(options.repo, manifestPath), "utf8");
-      }
-      // Load root lockfiles so --regen-lockfile has them to update.
-      for (const lockfile of LOCKFILE_PATHS) {
-        if (lockfile in files) continue;
-        try {
-          files[lockfile] = await readFile(path.join(options.repo, lockfile), "utf8");
-        } catch {
-          // No lockfile at repo root — nothing to regenerate.
-        }
-      }
-      // Load source files referenced by code findings so the AI patch
-      // generator has context (capped to bound memory use).
-      const MAX_SOURCE_CHARS = 256 * 1024;
-      for (const finding of candidates) {
-        const target = finding.location?.path;
-        if (!target || target in files || finding.category === "dependency") continue;
-        try {
-          const content = await readFile(path.join(options.repo, target), "utf8");
-          if (content.length <= MAX_SOURCE_CHARS) files[target] = content;
-        } catch {
-          // Missing/unreadable source — the pipeline will fail this finding cleanly.
-        }
-      }
       const modelProvider = codePatchEnabled ? createCliModelProvider(options) : undefined;
       const codePatchPolicy = codePatchEnabled
         ? { ...DEFAULT_REMEDIATION_POLICY, allowCodePatch: true, allowedPathPatterns: [...DEFAULT_REMEDIATION_POLICY.allowedPathPatterns, "**"] }
@@ -576,35 +531,34 @@ async function run(options: CliOptions): Promise<void> {
         };
       }
       const jobStore = await createRemediationJobStore(options.jobStore);
-      const results = [];
+      let sweep;
       try {
-        for (const finding of candidates) {
-          const existing = await jobStore.findByFinding(finding.fingerprint);
-          if (!options.finding && existing && ["validated", "approved", "published"].includes(existing.state)) {
-            continue; // already remediated — idempotent re-runs
-          }
-          const result = await runRemediationPipeline(finding, {
-            repository,
+        sweep = await runRemediationSweep({
+          repository,
+          checkoutDir: options.repo,
+          findingsStore: store,
+          jobStore,
+          ...(options.finding ? { findingFingerprint: options.finding } : {}),
+          includeCodeFindings: codePatchEnabled,
+          pipeline: {
             headCommitSha: null,
-            files,
             ...(codePatchPolicy ? { policy: codePatchPolicy } : {}),
             ...(modelProvider
               ? { generators: { "code-patch": createAiPatchGenerator({ provider: modelProvider }) } }
               : {}),
             ...(execution ? { execution } : {}),
-            ...(lockfile ? { lockfile } : {}),
-            validation: { baseFiles: files }
-          });
-          await jobStore.save(result.job);
-          if (result.outcome === "validated") {
-            await store.updateStatus(finding.fingerprint, "fix-validated", { actor: "forgeiq-remediate" });
-          }
-          results.push(result);
-        }
+            ...(lockfile ? { lockfile } : {})
+          },
+          actor: "forgeiq-remediate"
+        });
       } finally {
         await jobStore.close?.();
       }
-      const report = buildRemediationBatchReport(repository, results);
+      if (sweep.candidates === 0) {
+        process.stdout.write(`No remediable findings for ${repository}.\n`);
+        return;
+      }
+      const { results, report } = sweep;
       const output = options.format === "json"
         ? `${JSON.stringify({ report, jobs: results.map((r) => r.job) }, null, 2)}\n`
         : renderRemediationBatchMarkdown(report);

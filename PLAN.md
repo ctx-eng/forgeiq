@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | Phase 1 — Security foundation (P0) | SEC-001…SEC-007 | ✅ Complete (`ba0840b`) |
 | Phase 2 — Malware & code quality (P1) | SEC-008…SEC-011, QLT-001…QLT-004 | 🔶 In progress |
-| Phase 3 — AI remediation (P1) | AI-001…AI-007 | 🔶 In progress |
+| Phase 3 — AI remediation (P1) | AI-001…AI-007 | ✅ Complete |
 | Phase 4 — Automated fix PRs (P1) | PR-001…PR-007 | ✅ Complete (poll-based tracking; permission audit pending) |
 | Phase 5 — Production readiness (P2) | OPS-001…OPS-007 | ⬜ Pending |
 
@@ -61,7 +61,7 @@ Remaining:
 
 **Exit criteria:** reproducible security and quality findings with source evidence.
 
-## Phase 3 — AI remediation (P1) — IN PROGRESS
+## Phase 3 — AI remediation (P1) — COMPLETE
 
 Delivered (`@forgeiq/remediation` package):
 
@@ -82,7 +82,7 @@ Remaining:
 - [x] AI-004 Isolated execution: `SandboxExecutor` interface + `DockerSandboxExecutor` (`--network none`, read-only rootfs, tmpfs `/tmp`, non-root user, memory/CPU/PID limits, hard timeout with container force-removal, workspace path-traversal guard). Pipeline `execution` option runs the patched workspace post-static-validation and appends a `sandbox-execution` check. CLI: `security-remediate --validate-command "<cmd>" [--sandbox-image <img>]`.
 - [x] Test/lint/typecheck execution during validation via `--validate-command` (sandbox-first; note `--network none` means dependency installs can't run inside — use images with preinstalled toolchains/deps)
 - [x] Lockfile regeneration: pipeline `lockfile` step runs a fixed command in the sandbox post-patch (bridge network for registry egress only), collects `package-lock.json`/`npm-shrinkwrap.json`/`yarn.lock`/`pnpm-lock.yaml`, merges them into the patch before validation. CLI: `security-remediate --regen-lockfile "<cmd>"`. Sandbox gained `collectPaths` (rw workspace only when collecting) and per-request `network` mode; lockfiles exempt from per-file size cap and excluded from dependency-scope JSON checks.
-- [ ] Worker integration: run remediation pipelines from the durable queue instead of CLI-only
+- [x] Worker integration: `runRemediationSweep` shared sweep (CLI `security-remediate` now delegates to it) + worker `FORGEIQ_REMEDIATION_*` config — periodic sweeps over `owner/name=/checkout` repos using the shared Postgres findings/job stores; optional AI code patches reuse the worker's review provider; sandbox validate/lockfile commands supported
 
 ## Phase 4 — Automated fix PRs (P1) — IN PROGRESS
 
