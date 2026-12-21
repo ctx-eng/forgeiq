@@ -10,6 +10,7 @@ Create a GitHub App and configure a webhook secret. Grant only the repository pe
 - Contents: read.
 - Pull requests: read, for PR metadata and file patches.
 - Pull requests: write, for publishing review comments.
+- Checks: write, only when the worker check-run policy (`FORGEIQ_WORKER_CHECK_POLICY`) is enabled.
 
 Subscribe to the `pull_request` event. The review worker queues `opened`, `synchronize`, `reopened` and `ready_for_review`. Other actions are normalized but not queued by the default intake.
 

@@ -78,6 +78,7 @@ The host needs:
 - Contents: read, for fetching/checking out reviewed source.
 - Pull requests: read, for webhook processing and PR snapshot retrieval.
 - Pull requests: write, to submit PR reviews and inline comments.
+- Checks: write, only when check-run publishing is enabled (`policy` on `processGitHubPullRequestReviewJob`, or `FORGEIQ_WORKER_CHECK_POLICY` on the hosted worker).
 
 Subscribe to `pull_request` actions `opened`, `synchronize`, `reopened`, and `ready_for_review`. Keep webhook secrets, App private keys and installation tokens out of source code, logs, review bodies and queue payloads.
 

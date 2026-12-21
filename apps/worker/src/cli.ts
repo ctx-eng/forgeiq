@@ -163,6 +163,7 @@ const loop = new GitHubReviewWorkerLoop({
       publisherLogin: config.publisherLogin,
       maxFiles: config.maxFiles,
       maxInlineComments: config.maxInlineComments,
+      ...(config.checkPolicy === undefined ? {} : { checkPolicy: config.checkPolicy }),
       signal: context.signal,
       assertLease: context.assertLease,
       pool,
@@ -196,6 +197,12 @@ console.log(JSON.stringify({
   pollIntervalMs: config.pollIntervalMs,
   aiReview: aiReview
     ? { enabled: true, provider: aiReview.provider, model: aiReview.model, specialists: aiReview.specialists ?? "all" }
-    : { enabled: false }
+    : { enabled: false },
+  checkPolicy: config.checkPolicy
+    ? {
+        mode: config.checkPolicy.mode ?? "advisory",
+        blockingSeverityThreshold: config.checkPolicy.blockingSeverityThreshold ?? null
+      }
+    : "disabled"
 }));
 await loop.run();

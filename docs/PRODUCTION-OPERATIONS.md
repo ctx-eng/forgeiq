@@ -34,13 +34,17 @@ Deploy the separate `forgeiq-github-review-worker` Render worker from `apps/work
 | `FORGEIQ_WORKER_MAX_FILES` | no | `10000` | Maximum pull-request files fetched for review |
 | `FORGEIQ_WORKER_MAX_INLINE_COMMENTS` | no | `50` | Maximum inline review comments |
 | `FORGEIQ_WORKER_CHECKOUT_TIMEOUT_MS` | no | `120000` | Isolated checkout timeout |
+| `FORGEIQ_WORKER_CHECK_POLICY` | no | disabled | `advisory` or `blocking`; publishes a "ForgeIQ review" check run on the exact PR head |
+| `FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY` | no | `high` | Minimum severity that fails a blocking check; requires `blocking` policy |
 | `FORGEIQ_WORKER_ID` | no | generated UUID | Stable or instance-specific worker identity |
 
 Each secret may also be supplied as a mounted file with an environment variable ending in `_FILE`.
 
+Check runs are disabled unless `FORGEIQ_WORKER_CHECK_POLICY` is set. `advisory` publishes a check whose conclusion is `neutral` when findings exist (it never blocks merges); `blocking` publishes `failure` when findings meet or exceed `FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY` (default `high`). Check output contains only counts and severity totals — never finding evidence or source text — and publication is skipped for closed or draft pull requests and stale heads.
+
 ### Optional hosted AI review
 
-By default the worker publishes deterministic findings only. Setting `FORGEIQ_WORKER_AI_REVIEW=true` opts the worker into the specialist AI review passes used by the CLI, subject to an approved source-code disclosure policy and the evaluation gate in the gap register. The API key is referenced by variable name and resolved through `SecretManager`, so `FORGEIQ_WORKER_AI_API_KEY_ENV` may also point at a `<NAME>_FILE` mounted secret.
+By default the worker publishes deterministic findings only. Setting `FORGEIQ_WORKER_AI_REVIEW=true` opts the worker into the specialist AI review passes used by the CLI, subject to an approved source-code disclosure policy and the golden-corpus quality gate (`FORGEIQ_LIVE_CORPUS=golden` live evaluation). The API key is referenced by variable name and resolved through `SecretManager`, so `FORGEIQ_WORKER_AI_API_KEY_ENV` may also point at a `<NAME>_FILE` mounted secret.
 
 | Variable | Required when enabled | Default | Purpose |
 |---|---:|---:|---|
