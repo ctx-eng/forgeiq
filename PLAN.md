@@ -102,8 +102,8 @@ Delivered:
 
 - [x] OPS-002 Remediation audit logs — `RemediationAuditLog` (InMemory/JSONL/Postgres `remediation_audit` table); events for sweep outcomes, approvals, publishes, skips, merges, dead-letters; CLI `--audit <path>|postgres` on security-remediate/publish/track; worker always audits to Postgres
 - [x] OPS-003 Retry/recovery/dead-letter — failed jobs retry on subsequent sweeps with grafted history (attempt counts accumulate); `maxAttempts` (default 3, `--max-attempts`, `FORGEIQ_REMEDIATION_MAX_ATTEMPTS`) dead-letters exhausted findings with a `sweep.dead-letter` audit event; terminal `escalated`/`rejected` states no longer retry; targeted `--finding` reruns bypass dead-letter
-- [ ] OPS-001 Security sync monitoring
-- [ ] OPS-004 Tenant/repository permission isolation
+- [x] OPS-001 Security sync monitoring — periodic `syncRepositorySecurityAlerts` sweeps in the worker (`FORGEIQ_SECURITY_SYNC_ENABLED`, interval/REPOS/PROVIDERS/GATE_SEVERITY), structured `security_sync_sweep_complete` logs per repo with provider/findings/stale/gate status, per-repo failures isolated and logged
+- [x] OPS-004 Tenant/repository permission isolation — sync credential is configurable per deployment: read-only PAT via `FORGEIQ_SECURITY_SYNC_TOKEN_ENV` (recommended, isolates sync from write creds) or scoped GitHub App installation token via `FORGEIQ_SECURITY_SYNC_INSTALLATION_ID` (least-privilege read perms); synced repos are an explicit allowlist, credentials never logged
 - [x] OPS-005 Cost/execution budgets — `maxFindings` per sweep (deferred candidates reported), `DockerSandboxExecutor.maxExecutions` shared across lockfile+validation runs, `FORGEIQ_REMEDIATION_MAX_FINDINGS_PER_SWEEP`/`MAX_SANDBOX_RUNS` worker env, CLI `--max-findings`/`--max-sandbox-runs`; AI patch calls bounded by maxFindings (1 model call per code finding)
 - [ ] OPS-006 End-to-end GitHub App acceptance tests
 - [ ] OPS-007 Security and AI remediation benchmarks
