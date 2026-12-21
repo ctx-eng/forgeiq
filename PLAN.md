@@ -75,6 +75,7 @@ Delivered (`@forgeiq/remediation` package):
 - [x] Batch reporting (`buildRemediationBatchReport`, markdown + JSON) and `forgeiq security-remediate` CLI command (dependency findings from the findings store → validated patches; `--finding` for single runs). Verified end-to-end against a fixture checkout.
 - [x] Durable remediation job store (`RemediationJobStore`: InMemory/JSONL/Postgres `remediation_jobs` table) + `--job-store` CLI option; validated findings transition to `fix-validated`; re-runs skip already-remediated findings
 - [x] AI-003 AI patch providers: `createAiPatchGenerator` wraps any `ReviewModelProvider` (OpenAI/Anthropic/Gemini) for `code-patch` actions — untrusted output filtered to target paths, then deterministic validation + independent review; `generators` per-action dispatch in the pipeline
+- [x] CLI wiring: `security-remediate --allow-code-patch` (requires `--ai --model`) enables code-security/code-quality findings — loads referenced source files (≤256KB) as patch context, applies an expanded path allowlist policy, and routes `code-patch` plans to the AI generator while dependency bumps stay deterministic
 
 Remaining:
 

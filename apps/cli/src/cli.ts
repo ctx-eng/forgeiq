@@ -22,6 +22,8 @@ import {
 } from "@forgeiq/security";
 import {
   buildRemediationBatchReport,
+  createAiPatchGenerator,
+  DEFAULT_REMEDIATION_POLICY,
   InMemoryRemediationJobStore,
   JsonlRemediationJobStore,
   PostgresRemediationJobStore,
@@ -38,7 +40,8 @@ import {
   OpenAICompatibleReviewProvider,
   OpenAIResponsesReviewProvider,
   renderCodeReviewMarkdown,
-  reviewRepository
+  reviewRepository,
+  type ReviewModelProvider
 } from "@forgeiq/reviewer";
 
 export interface CliOptions {
@@ -69,6 +72,7 @@ export interface CliOptions {
   approve: boolean;
   ready: boolean;
   allowStale: boolean;
+  allowCodePatch: boolean;
   minSeverity?: ReviewSeverity;
   ai: boolean;
   provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
@@ -267,6 +271,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     approve: values.has("approve"),
     ready: values.has("ready"),
     allowStale: values.has("allow-stale"),
+    allowCodePatch: values.has("allow-code-patch"),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
@@ -286,7 +291,7 @@ function helpText(): string {
     "  forgeiq github-pr --owner <owner> --repository <repo> --pull <number> [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "  forgeiq coverage [--coverage-report <path>]",
     "  forgeiq security-sync --owner <owner> --repository <repo> [--providers dependabot,code-scanning,secret-scanning|none] [--sarif <file[,file...]>] [--eslint <file[,file...]>] [--malware [--blocklist <json>]] [--sbom <path>] [--gate-severity <sev>] [--store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
-    "  forgeiq security-remediate --owner <owner> --repository <repo> [--repo <checkout>] [--finding <fingerprint>] [--store <path>|postgres] [--job-store <path>|postgres] [--format markdown|json] [--out <path>]",
+    "  forgeiq security-remediate --owner <owner> --repository <repo> [--repo <checkout>] [--finding <fingerprint>] [--ai --model <model>] [--allow-code-patch] [--store <path>|postgres] [--job-store <path>|postgres] [--format markdown|json] [--out <path>]",
     "  forgeiq security-publish --owner <owner> --repository <repo> [--base <branch>] [--finding <fingerprint>] [--approve] [--ready] [--allow-stale] [--store <path>|postgres] [--job-store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "  forgeiq security-track --owner <owner> --repository <repo> [--finding <fingerprint>] [--store <path>|postgres] [--job-store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "",
@@ -323,6 +328,7 @@ function helpText(): string {
     "",
     "Remediation configuration:",
     "  --finding <fingerprint>    Remediate a single finding (default: all open dependency findings).",
+    "  --allow-code-patch         Enable AI code patches for code-security/code-quality findings (requires --ai --model).",
     "  security-remediate runs the validation pipeline only — it never creates branches or PRs.",
     "",
     "Publish configuration:",
@@ -372,6 +378,33 @@ async function createRemediationJobStore(jobStoreOption: string | undefined): Pr
   }
   if (!jobStoreOption) return new InMemoryRemediationJobStore();
   return new JsonlRemediationJobStore(path.resolve(jobStoreOption));
+}
+
+function createCliModelProvider(options: CliOptions): ReviewModelProvider | undefined {
+  if (!options.ai) return undefined;
+  const apiKey = process.env[options.apiKeyEnv];
+  if (!apiKey) throw new Error(`Environment variable ${options.apiKeyEnv} is not set. Set it in your shell or secret manager; do not pass API keys as command-line arguments.`);
+  const common = {
+    apiKey,
+    model: options.model!,
+    ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
+    timeoutMs: options.timeoutMs,
+    maxRetries: options.maxRetries,
+    maxOutputTokens: options.maxOutputTokens,
+    ...(options.inputCostPerMillion !== undefined && options.outputCostPerMillion !== undefined
+      ? { pricing: { inputUsdPerMillion: options.inputCostPerMillion, outputUsdPerMillion: options.outputCostPerMillion } }
+      : {})
+  };
+  if (options.provider === "openai-responses") {
+    return new OpenAIResponsesReviewProvider({ ...common, structuredOutput: options.structuredOutput });
+  }
+  if (options.provider === "anthropic") {
+    return new AnthropicReviewProvider(common);
+  }
+  if (options.provider === "gemini") {
+    return new GeminiReviewProvider(common);
+  }
+  return new OpenAICompatibleReviewProvider({ ...common, structuredOutput: options.structuredOutput });
 }
 
 async function run(options: CliOptions): Promise<void> {
@@ -451,11 +484,13 @@ async function run(options: CliOptions): Promise<void> {
     const store = await createSecurityFindingsStore(options.store);
     try {
       const repository = `${options.owner}/${options.repository}`;
+      const codePatchEnabled = options.allowCodePatch && options.ai;
       const stored = await store.listByRepository(repository);
       const candidates = stored.filter((finding) =>
         (finding.status === "open" || finding.status === "triaged")
-        && finding.category === "dependency"
-        && typeof finding.evidence.fixedVersion === "string"
+        && (finding.category === "dependency"
+          || (codePatchEnabled && (finding.category === "code-security" || finding.category === "code-quality")))
+        && (finding.category === "dependency" ? typeof finding.evidence.fixedVersion === "string" : true)
         && (!options.finding || finding.fingerprint === options.finding)
       );
       if (options.finding && candidates.length === 0) {
@@ -471,6 +506,23 @@ async function run(options: CliOptions): Promise<void> {
       for (const manifestPath of manifestPaths) {
         files[manifestPath] = await readFile(path.join(options.repo, manifestPath), "utf8");
       }
+      // Load source files referenced by code findings so the AI patch
+      // generator has context (capped to bound memory use).
+      const MAX_SOURCE_CHARS = 256 * 1024;
+      for (const finding of candidates) {
+        const target = finding.location?.path;
+        if (!target || target in files || finding.category === "dependency") continue;
+        try {
+          const content = await readFile(path.join(options.repo, target), "utf8");
+          if (content.length <= MAX_SOURCE_CHARS) files[target] = content;
+        } catch {
+          // Missing/unreadable source — the pipeline will fail this finding cleanly.
+        }
+      }
+      const modelProvider = codePatchEnabled ? createCliModelProvider(options) : undefined;
+      const codePatchPolicy = codePatchEnabled
+        ? { ...DEFAULT_REMEDIATION_POLICY, allowCodePatch: true, allowedPathPatterns: [...DEFAULT_REMEDIATION_POLICY.allowedPathPatterns, "**"] }
+        : undefined;
       const jobStore = await createRemediationJobStore(options.jobStore);
       const results = [];
       try {
@@ -483,6 +535,10 @@ async function run(options: CliOptions): Promise<void> {
             repository,
             headCommitSha: null,
             files,
+            ...(codePatchPolicy ? { policy: codePatchPolicy } : {}),
+            ...(modelProvider
+              ? { generators: { "code-patch": createAiPatchGenerator({ provider: modelProvider }) } }
+              : {}),
             validation: { baseFiles: files }
           });
           await jobStore.save(result.job);
@@ -729,33 +785,7 @@ async function run(options: CliOptions): Promise<void> {
     );
   }
   const effectiveChanges = changes ?? emptyChangeSet(index.root);
-  const provider = options.ai
-    ? (() => {
-        const apiKey = process.env[options.apiKeyEnv];
-        if (!apiKey) throw new Error(`Environment variable ${options.apiKeyEnv} is not set. Set it in your shell or secret manager; do not pass API keys as command-line arguments.`);
-        const common = {
-          apiKey,
-          model: options.model!,
-          ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
-          timeoutMs: options.timeoutMs,
-          maxRetries: options.maxRetries,
-          maxOutputTokens: options.maxOutputTokens,
-          ...(options.inputCostPerMillion !== undefined && options.outputCostPerMillion !== undefined
-            ? { pricing: { inputUsdPerMillion: options.inputCostPerMillion, outputUsdPerMillion: options.outputCostPerMillion } }
-            : {})
-        };
-        if (options.provider === "openai-responses") {
-          return new OpenAIResponsesReviewProvider({ ...common, structuredOutput: options.structuredOutput });
-        }
-        if (options.provider === "anthropic") {
-          return new AnthropicReviewProvider(common);
-        }
-        if (options.provider === "gemini") {
-          return new GeminiReviewProvider(common);
-        }
-        return new OpenAICompatibleReviewProvider({ ...common, structuredOutput: options.structuredOutput });
-      })()
-    : undefined;
+  const provider = createCliModelProvider(options);
   let output: string;
   if (options.command === "review") {
     const report = await reviewRepository(index, effectiveChanges, {
