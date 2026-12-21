@@ -1,6 +1,8 @@
 import type { RemediationPolicy } from "./policy.js";
 import { DEFAULT_REMEDIATION_POLICY } from "./policy.js";
-import type { GeneratedPatch, PatchFile, ValidationCheck, ValidationReport } from "./types.js";
+import { LOCKFILE_PATHS, type GeneratedPatch, type PatchFile, type ValidationCheck, type ValidationReport } from "./types.js";
+
+const LOCKFILE_SET = new Set<string>(LOCKFILE_PATHS);
 
 /** Minimal glob matcher supporting "**", "*", and literal segments. */
 export function pathMatchesPattern(filePath: string, pattern: string): boolean {
@@ -49,7 +51,11 @@ export function validatePatch(
     files.length > 0 ? `${files.length} file(s) changed` : "patch contains no files"
   ));
 
-  const oversized = files.filter((f) => f.content.length > policy.maxPatchBytes);
+  // Lockfiles are exempt from the per-file byte cap (they are legitimately
+  // large) but still count toward the file-count limit.
+  const oversized = files.filter(
+    (f) => !LOCKFILE_SET.has(f.path) && f.content.length > policy.maxPatchBytes
+  );
   checks.push(check(
     "size-limit",
     oversized.length === 0 && files.length <= policy.maxPatchFiles,
@@ -133,6 +139,9 @@ function verifyDependencyScope(patch: GeneratedPatch, baseFiles: Record<string, 
     return ["dependency-bump patch is missing dependencyName/toVersion metadata"];
   }
   for (const file of patch.files as PatchFile[]) {
+    // Only manifests participate in dependency-scope verification; lockfiles
+    // and other regenerated files are covered by the path allowlist instead.
+    if (!file.path.endsWith("package.json")) continue;
     const base = baseFiles[file.path];
     if (base === undefined) {
       violations.push(`${file.path}: new file not present in base`);

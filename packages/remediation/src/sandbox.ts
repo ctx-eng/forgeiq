@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,6 +9,8 @@ const execFileAsync = promisify(execFile);
 
 /** Maximum stdout/stderr retained per stream to bound memory. */
 const MAX_OUTPUT_CHARS = 256 * 1024;
+/** Maximum size of a single collected file (lockfiles can be large). */
+const MAX_COLLECTED_FILE_CHARS = 8 * 1024 * 1024;
 
 export interface SandboxExecutionRequest {
   /** Full workspace file set (repo-relative path → content) to materialize. */
@@ -21,6 +23,17 @@ export interface SandboxExecutionRequest {
   timeoutMs?: number;
   /** Container image; must already be pullable/cached on the host. */
   image?: string;
+  /**
+   * Workspace-relative paths to read back from the container after the
+   * command exits (e.g. regenerated lockfiles). Missing paths are skipped.
+   */
+  collectPaths?: string[];
+  /**
+   * Container network mode. Defaults to "none"; "bridge" permits egress and
+   * should only be used for fixed, non-repo-controlled commands such as
+   * lockfile regeneration (`npm install --package-lock-only --ignore-scripts`).
+   */
+  network?: "none" | "bridge";
 }
 
 export interface SandboxExecutionResult {
@@ -29,6 +42,8 @@ export interface SandboxExecutionResult {
   stderr: string;
   timedOut: boolean;
   durationMs: number;
+  /** Files collected via `collectPaths`, keyed by workspace-relative path. */
+  files?: Record<string, string>;
 }
 
 /**
@@ -46,7 +61,7 @@ function truncate(value: string): string {
   return value.length > MAX_OUTPUT_CHARS ? value.slice(0, MAX_OUTPUT_CHARS) : value;
 }
 
-async function materializeWorkspace(files: Record<string, string>): Promise<string> {
+async function materializeWorkspace(files: Record<string, string>, writable: boolean): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), "forgeiq-sandbox-"));
   for (const [relativePath, content] of Object.entries(files)) {
     // Reject absolute paths and traversal — files come from patch output.
@@ -58,10 +73,24 @@ async function materializeWorkspace(files: Record<string, string>): Promise<stri
     const target = path.join(root, normalized);
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, content, "utf8");
+    if (writable) await chmod(target, 0o666);
   }
   // mkdtemp creates 0700 — the unprivileged container user must be able to
-  // traverse and read the mounted workspace.
-  await chmod(root, 0o755);
+  // traverse and read the mounted workspace. When the container may write
+  // (collectPaths), make dirs world-writable too.
+  if (writable) {
+    const stack = [root];
+    while (stack.length > 0) {
+      const dir = stack.pop()!;
+      await chmod(dir, 0o777);
+      const { readdir } = await import("node:fs/promises");
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) stack.push(path.join(dir, entry.name));
+      }
+    }
+  } else {
+    await chmod(root, 0o755);
+  }
   return root;
 }
 
@@ -111,33 +140,37 @@ export class DockerSandboxExecutor implements SandboxExecutor {
     }
     const timeoutMs = Math.min(request.timeoutMs ?? this.defaultTimeoutMs, MAX_TIMEOUT_MS);
     const workdir = request.workdir ?? "/workspace";
-    const workspace = await materializeWorkspace(request.files);
+    const collect = request.collectPaths !== undefined && request.collectPaths.length > 0;
+    const workspace = await materializeWorkspace(request.files, collect);
     // Named container so a timed-out client can still force-remove the
     // container — killing `docker run` alone does not stop it.
     const containerName = `forgeiq-sbx-${randomUUID().slice(0, 8)}`;
     const started = Date.now();
     try {
+      const network = request.network ?? "none";
       const args = [
         "run", "--rm", "--name", containerName,
-        "--network", "none",
+        "--network", network,
         "--read-only",
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
         "--memory", this.memory,
         "--cpus", this.cpus,
         "--pids-limit", String(this.pidsLimit),
         "--user", "65534:65534",
+        "--env", "HOME=/tmp",
         "--workdir", workdir,
-        "--volume", `${workspace}:${workdir}:ro`,
+        "--volume", `${workspace}:${workdir}:${collect ? "rw" : "ro"}`,
         request.image ?? this.defaultImage,
         ...request.command
       ];
+      let result: SandboxExecutionResult;
       try {
         const { stdout, stderr } = await execFileAsync("docker", args, {
           timeout: timeoutMs,
           maxBuffer: MAX_OUTPUT_CHARS * 4,
           killSignal: "SIGKILL"
         });
-        return {
+        result = {
           exitCode: 0,
           stdout: truncate(stdout),
           stderr: truncate(stderr),
@@ -155,7 +188,7 @@ export class DockerSandboxExecutor implements SandboxExecutor {
         // docker run propagates the container exit code via the error's `code`
         // when execFile fails; exit code 0 containers never reach here.
         const exitCode = typeof err.code === "number" ? err.code : null;
-        return {
+        result = {
           exitCode: timedOut ? null : exitCode,
           stdout: truncate(err.stdout ?? ""),
           stderr: truncate(err.stderr ?? ""),
@@ -163,6 +196,21 @@ export class DockerSandboxExecutor implements SandboxExecutor {
           durationMs: Date.now() - started
         };
       }
+      if (collect && result.exitCode === 0 && !result.timedOut) {
+        const collected: Record<string, string> = {};
+        for (const relativePath of request.collectPaths ?? []) {
+          const normalized = path.posix.normalize(relativePath);
+          if (normalized.startsWith("..") || path.isAbsolute(normalized)) continue;
+          try {
+            const content = await readFile(path.join(workspace, normalized), "utf8");
+            if (content.length <= MAX_COLLECTED_FILE_CHARS) collected[normalized] = content;
+          } catch {
+            // Path absent or unreadable — skip.
+          }
+        }
+        result.files = collected;
+      }
+      return result;
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }

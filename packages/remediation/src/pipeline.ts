@@ -5,7 +5,7 @@ import type { RemediationPolicy } from "./policy.js";
 import { reviewRemediationPatch } from "./review.js";
 import { createRemediationJob, transition } from "./state-machine.js";
 import { validatePatch, type PatchValidationContext } from "./validator.js";
-import type { GeneratedPatch, RemediationAction, RemediationJob } from "./types.js";
+import { LOCKFILE_PATHS, type GeneratedPatch, type RemediationAction, type RemediationJob } from "./types.js";
 import type { SandboxExecutor } from "./sandbox.js";
 
 export interface RemediationExecutionCheck {
@@ -21,6 +21,23 @@ export interface RemediationExecutionCheck {
   workdir?: string;
 }
 
+export { LOCKFILE_PATHS } from "./types.js";
+
+export interface RemediationLockfileRegeneration {
+  executor: SandboxExecutor;
+  /**
+   * Fixed command argv run inside the sandbox (e.g.
+   * `["npm","install","--package-lock-only","--ignore-scripts"]`). Must not
+   * execute repository-controlled code paths.
+   */
+  command: string[];
+  image?: string;
+  timeoutMs?: number;
+  workdir?: string;
+  /** "bridge" permits registry egress; keep "none" unless required. */
+  network?: "none" | "bridge";
+}
+
 export interface RunRemediationOptions extends PlanRemediationOptions {
   repository: string;
   headCommitSha: string | null;
@@ -34,6 +51,8 @@ export interface RunRemediationOptions extends PlanRemediationOptions {
   generators?: Partial<Record<RemediationAction, PatchGenerator>>;
   /** Optional isolated-execution check (AI-004) run after static validation. */
   execution?: RemediationExecutionCheck;
+  /** Optional lockfile regeneration run after patch generation, before validation. */
+  lockfile?: RemediationLockfileRegeneration;
   jobId?: string;
   now?: Date;
 }
@@ -95,6 +114,43 @@ export async function runRemediationPipeline(
 
   job = { ...job, patch };
   job = transition(job, "patch-generated", { actor: generator.name, now });
+
+  if (options.lockfile && patch.plan.action === "dependency-bump") {
+    const regen = options.lockfile;
+    const patchedFiles: Record<string, string> = { ...options.files };
+    for (const file of patch.files) patchedFiles[file.path] = file.content;
+    const collectPaths = LOCKFILE_PATHS.filter((p) => p in patchedFiles);
+    if (collectPaths.length > 0) {
+      const result = await regen.executor.execute({
+        files: patchedFiles,
+        command: regen.command,
+        collectPaths: [...collectPaths],
+        ...(regen.image ? { image: regen.image } : {}),
+        ...(regen.timeoutMs ? { timeoutMs: regen.timeoutMs } : {}),
+        ...(regen.workdir ? { workdir: regen.workdir } : {}),
+        ...(regen.network ? { network: regen.network } : {})
+      });
+      const ok = result.exitCode === 0 && !result.timedOut;
+      if (!ok) {
+        const detail = result.timedOut
+          ? `lockfile regeneration timed out after ${result.durationMs}ms`
+          : `lockfile regeneration exited ${result.exitCode ?? "unknown"}`;
+        job = transition(job, "failed", { actor: "lockfile-regeneration", note: detail, now });
+        return { job, outcome: "failed" };
+      }
+      // Merge regenerated lockfiles back into the patch.
+      const merged = [...patch.files];
+      for (const [lockPath, content] of Object.entries(result.files ?? {})) {
+        const existing = merged.findIndex((f) => f.path === lockPath);
+        const entry = { path: lockPath, content };
+        if (existing >= 0) merged[existing] = entry;
+        else merged.push(entry);
+      }
+      patch = { ...patch, files: merged };
+      job = { ...job, patch };
+    }
+  }
+
   job = transition(job, "validating", { actor: "validator", now });
 
   const validation = validatePatch(patch, {

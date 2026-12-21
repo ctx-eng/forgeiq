@@ -118,6 +118,60 @@ test("sandbox executor rejects empty commands", async () => {
   );
 });
 
+test("lockfile regeneration merges collected files into the patch", async () => {
+  const executor: SandboxExecutor = {
+    name: "fake",
+    async execute(req) {
+      assert.ok(req.collectPaths?.includes("package-lock.json"));
+      return {
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        durationMs: 1,
+        files: { "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/lodash": { version: "4.17.21" } } }) }
+      };
+    }
+  };
+  const result = await runRemediationPipeline(makeFinding(), {
+    repository: "o/r",
+    headCommitSha: null,
+    files: { ...files, "package-lock.json": JSON.stringify({ lockfileVersion: 3 }) },
+    lockfile: { executor, command: ["npm", "install", "--package-lock-only"], network: "bridge" },
+    validation: { baseFiles: files }
+  });
+  assert.equal(result.outcome, "validated");
+  const paths = result.job.patch?.files.map((f) => f.path) ?? [];
+  assert.ok(paths.includes("package-lock.json"));
+  assert.ok(paths.includes("package.json"));
+});
+
+test("lockfile regeneration failure fails the job", async () => {
+  const executor = fakeExecutor({ exitCode: 1, stderr: "npm ERR" });
+  const result = await runRemediationPipeline(makeFinding(), {
+    repository: "o/r",
+    headCommitSha: null,
+    files: { ...files, "package-lock.json": "{}" },
+    lockfile: { executor, command: ["npm", "install"], network: "bridge" },
+    validation: { baseFiles: files }
+  });
+  assert.equal(result.outcome, "failed");
+  assert.match(result.job.history.at(-1)?.note ?? "", /lockfile regeneration/);
+});
+
+test("lockfile regeneration is skipped when no lockfile is present", async () => {
+  const executor = fakeExecutor({ exitCode: 0 });
+  const result = await runRemediationPipeline(makeFinding(), {
+    repository: "o/r",
+    headCommitSha: null,
+    files,
+    lockfile: { executor, command: ["npm", "install"], network: "bridge" },
+    validation: { baseFiles: files }
+  });
+  assert.equal(result.outcome, "validated");
+  assert.equal(executor.calls, 0);
+});
+
 const dockerReady = await dockerAvailable();
 
 test("docker sandbox runs a command with materialized files", { skip: !dockerReady }, async () => {

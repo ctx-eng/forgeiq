@@ -31,8 +31,8 @@ export type { PatchValidationContext } from "./validator.js";
 export { reviewRemediationPatch } from "./review.js";
 export type { IndependentReviewContext } from "./review.js";
 
-export { runRemediationPipeline } from "./pipeline.js";
-export type { RemediationPipelineResult, RunRemediationOptions } from "./pipeline.js";
+export { runRemediationPipeline, LOCKFILE_PATHS } from "./pipeline.js";
+export type { RemediationExecutionCheck, RemediationLockfileRegeneration, RemediationPipelineResult, RunRemediationOptions } from "./pipeline.js";
 
 export { buildRemediationBatchReport, jobToJson, renderRemediationBatchMarkdown } from "./report.js";
 export type { RemediationBatchReport } from "./report.js";
@@ -57,5 +57,3 @@ export type {
   SandboxExecutionResult,
   SandboxExecutor
 } from "./sandbox.js";
-
-export type { RemediationExecutionCheck } from "./pipeline.js";

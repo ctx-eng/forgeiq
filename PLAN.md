@@ -81,7 +81,7 @@ Remaining:
 
 - [x] AI-004 Isolated execution: `SandboxExecutor` interface + `DockerSandboxExecutor` (`--network none`, read-only rootfs, tmpfs `/tmp`, non-root user, memory/CPU/PID limits, hard timeout with container force-removal, workspace path-traversal guard). Pipeline `execution` option runs the patched workspace post-static-validation and appends a `sandbox-execution` check. CLI: `security-remediate --validate-command "<cmd>" [--sandbox-image <img>]`.
 - [x] Test/lint/typecheck execution during validation via `--validate-command` (sandbox-first; note `--network none` means dependency installs can't run inside — use images with preinstalled toolchains/deps)
-- [ ] Lockfile regeneration in patches (currently manifest-only bumps)
+- [x] Lockfile regeneration: pipeline `lockfile` step runs a fixed command in the sandbox post-patch (bridge network for registry egress only), collects `package-lock.json`/`npm-shrinkwrap.json`/`yarn.lock`/`pnpm-lock.yaml`, merges them into the patch before validation. CLI: `security-remediate --regen-lockfile "<cmd>"`. Sandbox gained `collectPaths` (rw workspace only when collecting) and per-request `network` mode; lockfiles exempt from per-file size cap and excluded from dependency-scope JSON checks.
 - [ ] Worker integration: run remediation pipelines from the durable queue instead of CLI-only
 
 ## Phase 4 — Automated fix PRs (P1) — IN PROGRESS

@@ -28,6 +28,7 @@ import {
   dockerAvailable,
   InMemoryRemediationJobStore,
   JsonlRemediationJobStore,
+  LOCKFILE_PATHS,
   PostgresRemediationJobStore,
   publishRemediationJob,
   renderRemediationBatchMarkdown,
@@ -35,6 +36,7 @@ import {
   transition,
   type RemediationExecutionCheck,
   type RemediationJob,
+  type RemediationLockfileRegeneration,
   type RemediationJobStore
 } from "@forgeiq/remediation";
 import {
@@ -78,6 +80,7 @@ export interface CliOptions {
   allowCodePatch: boolean;
   validateCommand?: string;
   sandboxImage?: string;
+  regenLockfile?: string;
   minSeverity?: ReviewSeverity;
   ai: boolean;
   provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
@@ -103,7 +106,7 @@ const VALUE_OPTIONS = new Set([
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
   "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "job-store", "sarif", "blocklist",
   "eslint", "sbom", "gate-severity", "finding",
-  "provider", "policy", "validate-command", "sandbox-image"
+  "provider", "policy", "validate-command", "sandbox-image", "regen-lockfile"
 ]);
 
 const BOOLEAN_OPTIONS = new Set([
@@ -283,6 +286,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     allowCodePatch: values.has("allow-code-patch"),
     ...(values.get("validate-command") ? { validateCommand: values.get("validate-command")! } : {}),
     ...(values.get("sandbox-image") ? { sandboxImage: values.get("sandbox-image")! } : {}),
+    ...(values.get("regen-lockfile") ? { regenLockfile: values.get("regen-lockfile")! } : {}),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
@@ -341,7 +345,8 @@ function helpText(): string {
     "  --finding <fingerprint>    Remediate a single finding (default: all open dependency findings).",
     "  --allow-code-patch         Enable AI code patches for code-security/code-quality findings (requires --ai --model).",
     "  --validate-command <cmd>   Run <cmd> via the image shell in an isolated Docker sandbox (no network, resource limits) against the patched workspace; non-zero exit fails validation. Requires Docker.",
-    "  --sandbox-image <image>    Container image for --validate-command (default: node:22-alpine).",
+    "  --sandbox-image <image>    Container image for --validate-command/--regen-lockfile (default: node:22-alpine).",
+    "  --regen-lockfile <cmd>     Regenerate lockfiles in the sandbox (bridge network for registry access) and merge them into dependency-bump patches, e.g. 'npm install --package-lock-only --ignore-scripts'.",
     "  security-remediate runs the validation pipeline only — it never creates branches or PRs.",
     "",
     "Publish configuration:",
@@ -519,6 +524,15 @@ async function run(options: CliOptions): Promise<void> {
       for (const manifestPath of manifestPaths) {
         files[manifestPath] = await readFile(path.join(options.repo, manifestPath), "utf8");
       }
+      // Load root lockfiles so --regen-lockfile has them to update.
+      for (const lockfile of LOCKFILE_PATHS) {
+        if (lockfile in files) continue;
+        try {
+          files[lockfile] = await readFile(path.join(options.repo, lockfile), "utf8");
+        } catch {
+          // No lockfile at repo root — nothing to regenerate.
+        }
+      }
       // Load source files referenced by code findings so the AI patch
       // generator has context (capped to bound memory use).
       const MAX_SOURCE_CHARS = 256 * 1024;
@@ -548,6 +562,19 @@ async function run(options: CliOptions): Promise<void> {
           ...(options.sandboxImage ? { image: options.sandboxImage } : {})
         };
       }
+      let lockfile: RemediationLockfileRegeneration | undefined;
+      if (options.regenLockfile) {
+        if (!(await dockerAvailable())) {
+          throw new Error("--regen-lockfile requires a working Docker daemon.");
+        }
+        lockfile = {
+          executor: new DockerSandboxExecutor(),
+          command: ["/bin/sh", "-c", options.regenLockfile],
+          network: "bridge",
+          timeoutMs: 300_000,
+          ...(options.sandboxImage ? { image: options.sandboxImage } : {})
+        };
+      }
       const jobStore = await createRemediationJobStore(options.jobStore);
       const results = [];
       try {
@@ -565,6 +592,7 @@ async function run(options: CliOptions): Promise<void> {
               ? { generators: { "code-patch": createAiPatchGenerator({ provider: modelProvider }) } }
               : {}),
             ...(execution ? { execution } : {}),
+            ...(lockfile ? { lockfile } : {}),
             validation: { baseFiles: files }
           });
           await jobStore.save(result.job);
