@@ -106,7 +106,7 @@ Delivered:
 - [x] OPS-004 Tenant/repository permission isolation — sync credential is configurable per deployment: read-only PAT via `FORGEIQ_SECURITY_SYNC_TOKEN_ENV` (recommended, isolates sync from write creds) or scoped GitHub App installation token via `FORGEIQ_SECURITY_SYNC_INSTALLATION_ID` (least-privilege read perms); synced repos are an explicit allowlist, credentials never logged
 - [x] OPS-005 Cost/execution budgets — `maxFindings` per sweep (deferred candidates reported), `DockerSandboxExecutor.maxExecutions` shared across lockfile+validation runs, `FORGEIQ_REMEDIATION_MAX_FINDINGS_PER_SWEEP`/`MAX_SANDBOX_RUNS` worker env, CLI `--max-findings`/`--max-sandbox-runs`; AI patch calls bounded by maxFindings (1 model call per code finding)
 - [ ] OPS-006 End-to-end GitHub App acceptance tests
-- [ ] OPS-007 Security and AI remediation benchmarks
+- [x] OPS-007 Security and AI remediation benchmarks — `@forgeiq/benchmarks` package (`pnpm bench`): deterministic synthetic workloads measuring fingerprint hashing, SARIF parsing, findings-store upserts, remediation planning, dependency patch generation, patch validation, the full static pipeline, and an end-to-end sweep over a temp checkout; reports ops/sec + p50/p95/p99 latency and JSON detail
 
 ## Trust boundaries (mandatory for Phases 3–4)
 

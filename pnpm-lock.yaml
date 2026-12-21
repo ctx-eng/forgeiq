@@ -275,6 +275,15 @@ importers:
         specifier: ^8.15.5
         version: 8.23.1
 
+  packages/benchmarks:
+    dependencies:
+      '@forgeiq/remediation':
+        specifier: workspace:*
+        version: link:../remediation
+      '@forgeiq/security':
+        specifier: workspace:*
+        version: link:../security
+
   packages/contracts: {}
 
   packages/coverage:

@@ -17,6 +17,7 @@
     "github-pr": "pnpm --filter @forgeiq/cli start -- github-pr",
     "review": "pnpm --filter @forgeiq/cli start -- review",
     "test:live:github": "pnpm --filter @forgeiq/github test:live:github",
+    "bench": "pnpm --filter @forgeiq/benchmarks bench",
     "db:migrate": "./scripts/migrate-postgres.sh"
   },
   "devDependencies": {
