@@ -114,3 +114,20 @@ export type {
   WithIsolatedGitHubPullRequestCheckoutOptions,
   CreateIsolatedGitHubPullRequestAnalyzerOptions
 } from "./isolated-checkout.js";
+
+export { publishFixPullRequest } from "./fix-pr-publisher.js";
+export type {
+  FixPullRequestFile,
+  GitHubWriteFetch,
+  PublishFixPullRequestOptions,
+  PublishFixPullRequestResult
+} from "./fix-pr-publisher.js";
+
+export { createRemediationCheckRun, fetchPullRequestMergeState } from "./fix-pr-lifecycle.js";
+export type {
+  CreateRemediationCheckRunOptions,
+  FetchPullRequestMergeStateOptions,
+  GitHubLifecycleFetch,
+  PullRequestMergeState,
+  RemediationCheckRunResult
+} from "./fix-pr-lifecycle.js";

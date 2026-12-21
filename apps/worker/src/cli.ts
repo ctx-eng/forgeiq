@@ -18,7 +18,9 @@ import { reviewRepository } from "@forgeiq/reviewer";
 import type { ReviewModelProvider } from "@forgeiq/reviewer";
 import { createWorkerReviewProvider, loadWorkerAiReviewConfig, type WorkerAiReviewConfig } from "./ai-review.js";
 import { databaseSslConfiguration, loadWorkerConfig } from "./config.js";
-import { GitHubReviewWorkerLoop } from "./loop.js";
+import { GitHubReviewWorkerLoop, WorkerLoop } from "./loop.js";
+import { loadWorkerRemediationConfig, runWorkerRemediationSweep, type WorkerRemediationConfig } from "./remediation.js";
+import { loadWorkerSecuritySyncConfig, runWorkerSecuritySyncSweep, type WorkerSecuritySyncConfig } from "./security-sync.js";
 
 async function applyMigrations(pool: Pool): Promise<void> {
   const directory = process.env.FORGEIQ_MIGRATIONS_DIR?.trim()
@@ -64,6 +66,22 @@ try {
   aiReview = loadWorkerAiReviewConfig();
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Invalid worker AI review configuration.");
+  process.exit(1);
+}
+
+let remediation: WorkerRemediationConfig | undefined;
+try {
+  remediation = loadWorkerRemediationConfig();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Invalid worker remediation configuration.");
+  process.exit(1);
+}
+
+let securitySync: WorkerSecuritySyncConfig | undefined;
+try {
+  securitySync = loadWorkerSecuritySyncConfig();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Invalid worker security-sync configuration.");
   process.exit(1);
 }
 
@@ -172,13 +190,64 @@ const loop = new GitHubReviewWorkerLoop({
   })
 });
 
+const remediationLoop = remediation
+  ? new WorkerLoop({
+      pollIntervalMs: remediation.intervalMs,
+      onError: (error) => {
+        console.error(JSON.stringify({
+          event: "remediation_loop_error",
+          workerId,
+          error: error instanceof Error ? error.name : "UnknownError"
+        }));
+      },
+      runOnce: async () => {
+        const summary = await runWorkerRemediationSweep({
+          config: remediation!,
+          pool,
+          ...(reviewProvider ? { reviewProvider } : {}),
+          workerId
+        });
+        console.log(JSON.stringify({ event: "remediation_sweep_complete", workerId, ...summary }));
+        return summary;
+      }
+    })
+  : undefined;
+
+const securitySyncLoop = securitySync
+  ? new WorkerLoop({
+      pollIntervalMs: securitySync.intervalMs,
+      onError: (error) => {
+        console.error(JSON.stringify({
+          event: "security_sync_loop_error",
+          workerId,
+          error: error instanceof Error ? error.name : "UnknownError"
+        }));
+      },
+      runOnce: async () => {
+        const summary = await runWorkerSecuritySyncSweep({
+          config: securitySync!,
+          appId: appId.trim(),
+          privateKey: privateKey.trim(),
+          pool,
+          workerId
+        });
+        console.log(JSON.stringify({ event: "security_sync_sweep_complete", workerId, ...summary }));
+        return summary;
+      }
+    })
+  : undefined;
+
 let shutdownPromise: Promise<void> | undefined;
 async function shutdown(signal: string): Promise<void> {
   if (shutdownPromise) return shutdownPromise;
   shutdownPromise = (async () => {
     console.log(JSON.stringify({ event: "worker_shutdown_started", signal, workerId }));
     loop.stop();
+    remediationLoop?.stop();
+    securitySyncLoop?.stop();
     await loop.waitForIdle();
+    await remediationLoop?.waitForIdle();
+    await securitySyncLoop?.waitForIdle();
     await pool.end();
     console.log(JSON.stringify({ event: "worker_shutdown_complete", signal, workerId }));
   })();
@@ -203,6 +272,30 @@ console.log(JSON.stringify({
         mode: config.checkPolicy.mode ?? "advisory",
         blockingSeverityThreshold: config.checkPolicy.blockingSeverityThreshold ?? null
       }
-    : "disabled"
+    : "disabled",
+  remediation: remediation
+    ? {
+        enabled: true,
+        repositories: remediation.repos.map((r) => r.repository),
+        intervalMs: remediation.intervalMs,
+        allowCodePatch: remediation.allowCodePatch,
+        validateCommand: remediation.validateCommand ?? null,
+        regenLockfile: remediation.regenLockfile ?? null
+      }
+    : { enabled: false },
+  securitySync: securitySync
+    ? {
+        enabled: true,
+        repositories: securitySync.repos,
+        intervalMs: securitySync.intervalMs,
+        providers: securitySync.providers,
+        gateSeverity: securitySync.gateSeverity ?? null,
+        credential: securitySync.tokenEnv ? `env:${securitySync.tokenEnv}` : `app-installation:${securitySync.installationId}`
+      }
+    : { enabled: false }
 }));
-await loop.run();
+await Promise.all([
+  loop.run(),
+  ...(remediationLoop ? [remediationLoop.run()] : []),
+  ...(securitySyncLoop ? [securitySyncLoop.run()] : [])
+]);
