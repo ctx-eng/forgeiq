@@ -79,8 +79,8 @@ Delivered (`@forgeiq/remediation` package):
 
 Remaining:
 
-- [ ] AI-004 Isolated execution environment for repo code/tests (containers — process timeouts are not a boundary)
-- [ ] Test/lint/typecheck execution during validation (needs sandbox first)
+- [x] AI-004 Isolated execution: `SandboxExecutor` interface + `DockerSandboxExecutor` (`--network none`, read-only rootfs, tmpfs `/tmp`, non-root user, memory/CPU/PID limits, hard timeout with container force-removal, workspace path-traversal guard). Pipeline `execution` option runs the patched workspace post-static-validation and appends a `sandbox-execution` check. CLI: `security-remediate --validate-command "<cmd>" [--sandbox-image <img>]`.
+- [x] Test/lint/typecheck execution during validation via `--validate-command` (sandbox-first; note `--network none` means dependency installs can't run inside — use images with preinstalled toolchains/deps)
 - [ ] Lockfile regeneration in patches (currently manifest-only bumps)
 - [ ] Worker integration: run remediation pipelines from the durable queue instead of CLI-only
 

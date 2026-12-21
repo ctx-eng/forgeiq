@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { SecurityFinding } from "@forgeiq/security";
+import { runRemediationPipeline, type RemediationExecutionCheck } from "./pipeline.js";
+import { DockerSandboxExecutor, dockerAvailable, type SandboxExecutor, type SandboxExecutionResult } from "./sandbox.js";
+
+const NOW = new Date("2024-01-01T00:00:00.000Z");
+
+function makeFinding(overrides: Partial<SecurityFinding> = {}): SecurityFinding {
+  return {
+    id: "f1",
+    fingerprint: "a".repeat(64),
+    repository: "o/r",
+    commitSha: null,
+    category: "dependency",
+    source: { provider: "github:dependabot", alertId: "1" },
+    severity: "high",
+    confidence: 1,
+    title: "Vulnerable lodash",
+    description: "lodash < 4.17.21",
+    location: { path: "package.json" },
+    evidence: { fixedVersion: "4.17.21", references: [] },
+    status: "open",
+    payload: { dependency: { package: { name: "lodash" } } },
+    createdAt: NOW.toISOString(),
+    updatedAt: NOW.toISOString(),
+    lastSeenAt: NOW.toISOString(),
+    ...overrides
+  };
+}
+
+const files = { "package.json": JSON.stringify({ name: "demo", dependencies: { lodash: "4.17.20" } }) };
+
+function fakeExecutor(result: Partial<SandboxExecutionResult>): SandboxExecutor & { calls: number } {
+  const executor = {
+    name: "fake",
+    calls: 0,
+    async execute(): Promise<SandboxExecutionResult> {
+      executor.calls += 1;
+      return {
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        durationMs: 1,
+        ...result
+      };
+    }
+  };
+  return executor;
+}
+
+function execCheck(executor: SandboxExecutor, command = ["true"]): RemediationExecutionCheck {
+  return { executor, command };
+}
+
+test("pipeline passes when sandbox execution succeeds", async () => {
+  const executor = fakeExecutor({ exitCode: 0 });
+  const result = await runRemediationPipeline(makeFinding(), {
+    repository: "o/r",
+    headCommitSha: null,
+    files,
+    execution: execCheck(executor, ["npm", "test"]),
+    validation: { baseFiles: files }
+  });
+  assert.equal(result.outcome, "validated");
+  assert.equal(executor.calls, 1);
+  const check = result.job.validation?.checks.find((c) => c.name.startsWith("sandbox-execution"));
+  assert.ok(check);
+  assert.equal(check.passed, true);
+});
+
+test("pipeline fails when sandbox execution exits non-zero", async () => {
+  const executor = fakeExecutor({ exitCode: 1, stderr: "boom" });
+  const result = await runRemediationPipeline(makeFinding(), {
+    repository: "o/r",
+    headCommitSha: null,
+    files,
+    execution: execCheck(executor),
+    validation: { baseFiles: files }
+  });
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.job.state, "failed");
+  const check = result.job.validation?.checks.find((c) => c.name.startsWith("sandbox-execution"));
+  assert.equal(check?.passed, false);
+});
+
+test("pipeline fails when sandbox execution times out", async () => {
+  const executor = fakeExecutor({ exitCode: null, timedOut: true, durationMs: 5000 });
+  const result = await runRemediationPipeline(makeFinding(), {
+    repository: "o/r",
+    headCommitSha: null,
+    files,
+    execution: execCheck(executor),
+    validation: { baseFiles: files }
+  });
+  assert.equal(result.outcome, "failed");
+  assert.match(result.job.history.at(-1)?.note ?? "", /timed out/);
+});
+
+test("sandbox executor rejects unsafe workspace paths before running docker", async () => {
+  const executor = new DockerSandboxExecutor();
+  await assert.rejects(
+    executor.execute({ files: { "../escape.txt": "x" }, command: ["true"], image: "alpine:3" }),
+    /unsafe sandbox path/
+  );
+  await assert.rejects(
+    executor.execute({ files: { "/abs/path": "x" }, command: ["true"], image: "alpine:3" }),
+    /unsafe sandbox path/
+  );
+});
+
+test("sandbox executor rejects empty commands", async () => {
+  const executor = new DockerSandboxExecutor();
+  await assert.rejects(
+    executor.execute({ files: {}, command: [], image: "alpine:3" }),
+    /must not be empty/
+  );
+});
+
+const dockerReady = await dockerAvailable();
+
+test("docker sandbox runs a command with materialized files", { skip: !dockerReady }, async () => {
+  const executor = new DockerSandboxExecutor();
+  const result = await executor.execute({
+    files: { "hello.txt": "forgeiq-sandbox-ok" },
+    command: ["/bin/sh", "-c", "cat hello.txt"],
+    image: "alpine:3",
+    timeoutMs: 30_000
+  });
+  assert.equal(result.timedOut, false);
+  assert.equal(result.exitCode, 0);
+  assert.match(result.stdout, /forgeiq-sandbox-ok/);
+});
+
+test("docker sandbox propagates non-zero exit codes", { skip: !dockerReady }, async () => {
+  const executor = new DockerSandboxExecutor();
+  const result = await executor.execute({
+    files: {},
+    command: ["/bin/sh", "-c", "exit 3"],
+    image: "alpine:3",
+    timeoutMs: 30_000
+  });
+  assert.equal(result.exitCode, 3);
+  assert.equal(result.timedOut, false);
+});
+
+test("docker sandbox has no network access", { skip: !dockerReady }, async () => {
+  const executor = new DockerSandboxExecutor();
+  const result = await executor.execute({
+    files: {},
+    command: ["/bin/sh", "-c", "wget -q -T 3 -O /dev/null https://example.com || echo NETFAIL"],
+    image: "alpine:3",
+    timeoutMs: 30_000
+  });
+  assert.equal(result.exitCode, 0);
+  assert.match(result.stdout, /NETFAIL/);
+});

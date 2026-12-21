@@ -49,3 +49,13 @@ export type { PublishRemediationJobOptions, PublishRemediationJobResult } from "
 
 export { createAiPatchGenerator } from "./ai-patch.js";
 export type { AiPatchGeneratorOptions } from "./ai-patch.js";
+
+export { DockerSandboxExecutor, dockerAvailable } from "./sandbox.js";
+export type {
+  DockerSandboxOptions,
+  SandboxExecutionRequest,
+  SandboxExecutionResult,
+  SandboxExecutor
+} from "./sandbox.js";
+
+export type { RemediationExecutionCheck } from "./pipeline.js";

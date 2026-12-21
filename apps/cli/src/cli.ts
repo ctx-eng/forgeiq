@@ -24,6 +24,8 @@ import {
   buildRemediationBatchReport,
   createAiPatchGenerator,
   DEFAULT_REMEDIATION_POLICY,
+  DockerSandboxExecutor,
+  dockerAvailable,
   InMemoryRemediationJobStore,
   JsonlRemediationJobStore,
   PostgresRemediationJobStore,
@@ -31,6 +33,7 @@ import {
   renderRemediationBatchMarkdown,
   runRemediationPipeline,
   transition,
+  type RemediationExecutionCheck,
   type RemediationJob,
   type RemediationJobStore
 } from "@forgeiq/remediation";
@@ -73,6 +76,8 @@ export interface CliOptions {
   ready: boolean;
   allowStale: boolean;
   allowCodePatch: boolean;
+  validateCommand?: string;
+  sandboxImage?: string;
   minSeverity?: ReviewSeverity;
   ai: boolean;
   provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
@@ -98,7 +103,11 @@ const VALUE_OPTIONS = new Set([
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
   "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "job-store", "sarif", "blocklist",
   "eslint", "sbom", "gate-severity", "finding",
-  "provider", "policy"
+  "provider", "policy", "validate-command", "sandbox-image"
+]);
+
+const BOOLEAN_OPTIONS = new Set([
+  "no-cache", "ai", "malware", "approve", "ready", "allow-stale", "allow-code-patch"
 ]);
 
 function parseOptionalRate(value: string | undefined, label: string): number | undefined {
@@ -122,7 +131,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     if (!token?.startsWith("--")) throw new Error(`Unexpected argument: ${token ?? ""}`);
     const key = token.slice(2);
     if (["help", "h"].includes(key)) throw new Error("HELP");
-    if (["no-cache", "ai", "malware"].includes(key)) {
+    if (BOOLEAN_OPTIONS.has(key)) {
       if (values.has(key)) throw new Error(`Duplicate flag: --${key}`);
       values.set(key, "true");
       continue;
@@ -272,6 +281,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     ready: values.has("ready"),
     allowStale: values.has("allow-stale"),
     allowCodePatch: values.has("allow-code-patch"),
+    ...(values.get("validate-command") ? { validateCommand: values.get("validate-command")! } : {}),
+    ...(values.get("sandbox-image") ? { sandboxImage: values.get("sandbox-image")! } : {}),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
@@ -329,6 +340,8 @@ function helpText(): string {
     "Remediation configuration:",
     "  --finding <fingerprint>    Remediate a single finding (default: all open dependency findings).",
     "  --allow-code-patch         Enable AI code patches for code-security/code-quality findings (requires --ai --model).",
+    "  --validate-command <cmd>   Run <cmd> via the image shell in an isolated Docker sandbox (no network, resource limits) against the patched workspace; non-zero exit fails validation. Requires Docker.",
+    "  --sandbox-image <image>    Container image for --validate-command (default: node:22-alpine).",
     "  security-remediate runs the validation pipeline only — it never creates branches or PRs.",
     "",
     "Publish configuration:",
@@ -523,6 +536,18 @@ async function run(options: CliOptions): Promise<void> {
       const codePatchPolicy = codePatchEnabled
         ? { ...DEFAULT_REMEDIATION_POLICY, allowCodePatch: true, allowedPathPatterns: [...DEFAULT_REMEDIATION_POLICY.allowedPathPatterns, "**"] }
         : undefined;
+      let execution: RemediationExecutionCheck | undefined;
+      if (options.validateCommand) {
+        if (!(await dockerAvailable())) {
+          throw new Error("--validate-command requires a working Docker daemon (AI-004 isolated execution).");
+        }
+        execution = {
+          executor: new DockerSandboxExecutor(),
+          // Run via the image's shell so quoting/arguments work naturally.
+          command: ["/bin/sh", "-c", options.validateCommand],
+          ...(options.sandboxImage ? { image: options.sandboxImage } : {})
+        };
+      }
       const jobStore = await createRemediationJobStore(options.jobStore);
       const results = [];
       try {
@@ -539,6 +564,7 @@ async function run(options: CliOptions): Promise<void> {
             ...(modelProvider
               ? { generators: { "code-patch": createAiPatchGenerator({ provider: modelProvider }) } }
               : {}),
+            ...(execution ? { execution } : {}),
             validation: { baseFiles: files }
           });
           await jobStore.save(result.job);

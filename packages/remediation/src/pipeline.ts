@@ -6,6 +6,20 @@ import { reviewRemediationPatch } from "./review.js";
 import { createRemediationJob, transition } from "./state-machine.js";
 import { validatePatch, type PatchValidationContext } from "./validator.js";
 import type { GeneratedPatch, RemediationAction, RemediationJob } from "./types.js";
+import type { SandboxExecutor } from "./sandbox.js";
+
+export interface RemediationExecutionCheck {
+  /** Sandbox executor (e.g. DockerSandboxExecutor). */
+  executor: SandboxExecutor;
+  /** Command argv run inside the sandbox against the patched workspace. */
+  command: string[];
+  /** Container image override. */
+  image?: string;
+  /** Wall-clock timeout in ms. */
+  timeoutMs?: number;
+  /** Working directory inside the sandbox. */
+  workdir?: string;
+}
 
 export interface RunRemediationOptions extends PlanRemediationOptions {
   repository: string;
@@ -18,6 +32,8 @@ export interface RunRemediationOptions extends PlanRemediationOptions {
   generator?: PatchGenerator;
   /** Per-action generator overrides (e.g. AI generator for code-patch). */
   generators?: Partial<Record<RemediationAction, PatchGenerator>>;
+  /** Optional isolated-execution check (AI-004) run after static validation. */
+  execution?: RemediationExecutionCheck;
   jobId?: string;
   now?: Date;
 }
@@ -90,6 +106,34 @@ export async function runRemediationPipeline(
   if (!validation.passed) {
     job = transition(job, "failed", { actor: "validator", note: "deterministic validation failed", now });
     return { job, outcome: "failed" };
+  }
+
+  if (options.execution) {
+    const exec = options.execution;
+    const patchedFiles: Record<string, string> = { ...options.files };
+    for (const file of patch.files) patchedFiles[file.path] = file.content;
+    const result = await exec.executor.execute({
+      files: patchedFiles,
+      command: exec.command,
+      ...(exec.image ? { image: exec.image } : {}),
+      ...(exec.timeoutMs ? { timeoutMs: exec.timeoutMs } : {}),
+      ...(exec.workdir ? { workdir: exec.workdir } : {})
+    });
+    const passed = result.exitCode === 0 && !result.timedOut;
+    const detail = result.timedOut
+      ? `execution timed out after ${result.durationMs}ms`
+      : `exit code ${result.exitCode ?? "unknown"} in ${result.durationMs}ms`;
+    validation.checks.push({
+      name: `sandbox-execution:${exec.executor.name}`,
+      passed,
+      detail
+    });
+    validation.passed = validation.passed && passed;
+    job = { ...job, validation };
+    if (!passed) {
+      job = transition(job, "failed", { actor: "sandbox-executor", note: detail, now });
+      return { job, outcome: "failed" };
+    }
   }
 
   const review = reviewRemediationPatch(job, patch, { now });
