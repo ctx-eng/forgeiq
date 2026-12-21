@@ -63,7 +63,11 @@ class FakeQueue implements GitHubReviewWorkerQueue {
   heartbeatResult: boolean | (() => boolean) = true;
   ackResult = true;
   retryResult: "queued" | "dead_letter" | "lease_lost" = "queued";
+  recordedEvents: Array<{ event: string; outcome?: string }> = [];
 
+  async recordObservation(event: string, outcome?: string): Promise<void> {
+    this.recordedEvents.push({ event, ...(outcome === undefined ? {} : { outcome }) });
+  }
   async claim(
     _workerId: string,
     _options?: ClaimGitHubReviewJobOptions
@@ -134,6 +138,37 @@ test("returns idle without touching the queue when no job is available", async (
   assert.equal(queue.acknowledgements.length, 0);
 });
 
+test("emits correlated worker lifecycle and freshness outcome observations", async () => {
+  const queue = new FakeQueue();
+  const observations: Array<{ type: string; outcome?: string; deliveryId?: string }> = [];
+  const result = await runGitHubReviewWorkerOnce({
+    queue,
+    workerId: "worker-1",
+    observer: (event) => observations.push({
+      type: event.type,
+      ...(event.outcome === undefined ? {} : { outcome: event.outcome }),
+      ...(event.correlation === undefined ? {} : { deliveryId: event.correlation.deliveryId })
+    }),
+    process: async () => ({
+      status: "completed",
+      publication: { status: "published_freshness_unknown" }
+    })
+  });
+
+  assert.equal(result.status, "completed");
+  assert.deepEqual(observations.map((event) => event.type), [
+    "worker_heartbeat", "job_claimed", "review_outcome", "job_acknowledged"
+  ]);
+  assert.deepEqual(observations[2], {
+    type: "review_outcome",
+    outcome: "published_freshness_unknown",
+    deliveryId: "delivery-123"
+  });
+  assert.deepEqual(queue.recordedEvents.map((event) => event.event), [
+    "worker_heartbeat", "job_claimed", "review_outcome", "job_acknowledged"
+  ]);
+});
+
 test("heartbeats the fenced lease while a long job is processing", async () => {
   const queue = new FakeQueue();
   queue.heartbeatResult = true;
@@ -190,6 +225,25 @@ test("aborts processing and never acknowledges or retries after losing the lease
   );
 
   assert.equal(aborted, true);
+  assert.equal(queue.acknowledgements.length, 0);
+  assert.equal(queue.retries.length, 0);
+});
+
+test("rejects immediately when the lease is lost even if processing ignores the abort signal", async () => {
+  const queue = new FakeQueue();
+  queue.heartbeatResult = () => false;
+
+  await assert.rejects(
+    runGitHubReviewWorkerOnce({
+      queue,
+      workerId: "worker-1",
+      leaseMs: 60_000,
+      heartbeatIntervalMs: 5,
+      process: async () => new Promise<never>(() => {})
+    }),
+    GitHubReviewLeaseLostError
+  );
+
   assert.equal(queue.acknowledgements.length, 0);
   assert.equal(queue.retries.length, 0);
 });
@@ -264,4 +318,5 @@ test("does not report a retry when the lease was already reclaimed", async () =>
   );
   assert.equal(queue.retries.length, 1);
   assert.equal(queue.acknowledgements.length, 0);
+  assert.equal(queue.recordedEvents.some((event) => event.event === "lease_lost"), true);
 });

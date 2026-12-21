@@ -1,6 +1,6 @@
 {
   "name": "@forgeiq/reviewer",
-  "version": "0.2.1",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "exports": {
@@ -15,6 +15,7 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
-    "test": "node --test dist/*.test.js"
+    "test": "node --test dist/*.test.js",
+    "test:live": "node scripts/live-provider-smoke.mjs"
   }
 }

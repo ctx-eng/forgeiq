@@ -6,6 +6,20 @@ export type { FetchGitHubPullRequestOptions, GitHubFetch } from "./pull-request.
 export { createGitHubAppJwt, createGitHubInstallationToken, GitHubAppAuthError } from "./app-auth.js";
 export type { CreateGitHubInstallationTokenOptions, GitHubInstallationToken, GitHubTokenFetch } from "./app-auth.js";
 
+export {
+  EnvironmentSecretManager,
+  GITHUB_APP_SECRET_NAMES,
+  loadGitHubAppCredentials,
+  SecretManagerError
+} from "./secret-manager.js";
+export type {
+  GitHubAppCredentials,
+  SecretAccessAudit,
+  SecretAccessOperation,
+  SecretManager,
+  EnvironmentSecretManagerOptions
+} from "./secret-manager.js";
+
 export { mapReviewFindingsToGitHubComments, publishGitHubPullRequestReview, GitHubReviewPublishError } from "./review-publisher.js";
 export type {
   GitHubAutomatedReviewEvent,
@@ -16,6 +30,23 @@ export type {
   PublishGitHubPullRequestReviewOptions,
   PublishGitHubPullRequestReviewResult
 } from "./review-publisher.js";
+
+export {
+  publishGitHubPullRequestCheckRun,
+  publishGitHubReviewCheckStatus,
+  publishGitHubPullRequestCheckStatus,
+  mapReviewFindingsToCheckConclusion,
+  GitHubCheckPublishError
+} from "./check-run-publisher.js";
+export type {
+  GitHubCheckApiResponse,
+  GitHubCheckFetch,
+  GitHubReviewCheckMode,
+  GitHubReviewCheckPolicy,
+  GitHubReviewCheckPolicyOption,
+  PublishGitHubPullRequestCheckOptions,
+  PublishGitHubPullRequestCheckResult
+} from "./check-run-publisher.js";
 
 export {
   acceptGitHubPullRequestWebhook,
@@ -49,6 +80,20 @@ export type {
   ClaimedGitHubReviewJob,
   DeadLetteredGitHubReviewJob
 } from "./queue.js";
+export type {
+  GitHubReviewQueueOperationalSnapshot,
+  GitHubReviewRetentionCategory,
+  GitHubReviewRetentionArchiveBatch,
+  GitHubReviewRetentionOptions,
+  GitHubReviewRetentionReport
+} from "./queue.js";
+
+export type {
+  GitHubReviewCorrelation,
+  GitHubReviewObservation,
+  GitHubReviewObservationType,
+  GitHubReviewObserver
+} from "./observability.js";
 
 export {
   runGitHubReviewWorkerOnce,
@@ -60,3 +105,12 @@ export type {
   RunGitHubReviewWorkerOnceOptions,
   RunGitHubReviewWorkerOnceResult
 } from "./runner.js";
+
+export {
+  withIsolatedGitHubPullRequestCheckout,
+  createIsolatedGitHubPullRequestAnalyzer
+} from "./isolated-checkout.js";
+export type {
+  WithIsolatedGitHubPullRequestCheckoutOptions,
+  CreateIsolatedGitHubPullRequestAnalyzerOptions
+} from "./isolated-checkout.js";

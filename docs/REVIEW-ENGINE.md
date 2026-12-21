@@ -1,4 +1,4 @@
-# ForgeIQ Review Engine — v0.2.1
+# ForgeIQ Review Engine — v0.2.4
 
 ## Pipeline
 
@@ -94,6 +94,31 @@ The CLI does not accept raw API-key values. Cost is reported as unknown unless b
 - The first production adapter targets OpenAI-compatible Chat Completions; a native Responses API adapter and additional provider-native adapters can be added later.
 - Secret redaction is best-effort; organizations must approve source disclosure to the selected model provider.
 - Specialist prompts improve separation of concerns but do not make the model output authoritative.
-- The current build uses mock transports; live provider interoperability still needs testing against configured accounts/models.
-- There is not yet a labeled golden dataset or precision/recall acceptance gate.
-- Live provider interoperability must be tested with each configured model/gateway; the current automated suite uses mocked HTTP transports.
+- Default CI and unit tests use mock transports and never make live model calls.
+- Live interoperability is verified only through the opt-in `test:live` command, with an explicitly named account/model and an external redacted fixture.
+- The repository includes a synthetic golden corpus (`GOLDEN_REVIEW_CORPUS`, 205 cases: 21 positive and 20 negative/hard-negative per specialist) with explicit false-positive labels, per-case `development`/`heldout` splits selectable via `selectGoldenReviewCorpus`, and provenance labels. Precision, recall, false-positive metrics and case denominators are reported per specialist through `calculateQualityMetrics`/`formatQualityReport`; `compareQualityResults`/`formatQualityComparison` diff baseline vs candidate evaluations for model/provider/prompt changes. Human reviewer sign-off and a recorded held-out live run remain open before hosted AI enablement.
+- Live provider interoperability must be tested separately for each configured account, model and gateway.
+
+## Live and quality gate procedure
+
+1. Use a synthetic or redacted fixture outside the repository. Do not place real source, tokens or provider credentials in repository files.
+2. Store the API key in a secret manager or environment variable; use `FORGEIQ_LIVE_KEY_ENV` to select the variable name.
+3. Set `FORGEIQ_LIVE_SMOKE=1`, `FORGEIQ_LIVE_ACCOUNT`, `FORGEIQ_MODEL`, and `FORGEIQ_LIVE_FIXTURE` explicitly. For a golden-corpus run, set `FORGEIQ_LIVE_CORPUS=golden` instead of `FORGEIQ_LIVE_FIXTURE` and choose `FORGEIQ_LIVE_CORPUS_SPLIT=heldout` (default), `development`, or `all`.
+4. Run `pnpm --filter @forgeiq/reviewer test:live`.
+5. Record the provider, gateway label, account label, model ID, API mode, structured-output mode, precision, recall and false-positive report for each approved specialist.
+
+Native adapters are available for OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini `generateContent`. OpenAI modes support `json_schema` and `json_object`; Anthropic and Gemini use provider-native JSON response modes. Remote gateways must use HTTPS. Live verification remains separate for every account, model, and gateway.
+
+## Release quality thresholds
+
+An approved live account/model/gateway combination is releasable only when every specialist and the aggregate meet all of these thresholds:
+
+| Metric | Release minimum |
+|---|---:|
+| Precision | 80% |
+| Recall | 80% |
+| False positives | 1 or fewer per specialist and aggregate |
+
+The live gate is fail-closed. Override only during an explicitly approved release-policy change with `FORGEIQ_MIN_LIVE_PRECISION`, `FORGEIQ_MIN_LIVE_RECALL`, and `FORGEIQ_MAX_LIVE_FALSE_POSITIVES`; defaults are 0.80, 0.80, and 1.
+
+Before release, create an external redacted fixture that includes at least one case for security, correctness, reliability, performance, and testing. Run it for every approved account/model/gateway combination, and retain the report outside the repository with the account label and model ID. Do not commit API keys, provider responses, source text, or fixture data.

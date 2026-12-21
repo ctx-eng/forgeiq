@@ -1,12 +1,14 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type {
+  ArchitecturePolicyDocument,
   ChangedFile,
   FileContext,
   GitChangeSet,
   RepositoryContextReport,
   RepositoryIndex
 } from "@forgeiq/contracts";
+import { evaluateArchitecturePolicies } from "./policies/index.js";
 import { findRelatedTests } from "./test-mapper.js";
 
 async function getExcerpts(
@@ -72,9 +74,17 @@ function collectImpactedFiles(
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
+export interface RepositoryContextReportOptions {
+  /** Optional architecture policy document evaluated against the full repository graph. */
+  policies?: ArchitecturePolicyDocument;
+  /** Optional findings store for persisting lifecycle states across evaluations. */
+  findingsStore?: import("./findings-store.js").FindingsStore;
+}
+
 export async function createRepositoryContextReport(
   index: RepositoryIndex,
-  changeSet: GitChangeSet
+  changeSet: GitChangeSet,
+  options: RepositoryContextReportOptions = {}
 ): Promise<RepositoryContextReport> {
   const forward = new Map(index.files.map((file) => [file.path, new Set(file.resolvedImports)]));
   const reverse = new Map<string, Set<string>>();
@@ -118,6 +128,47 @@ export async function createRepositoryContextReport(
   if (unresolvedLocalImports > 0) warnings.push(`${unresolvedLocalImports} potential local import(s) could not be resolved. Check tsconfig paths, workspace exports, and source entry points.`);
   if (relatedTestFiles.size > 0) warnings.push("Related tests are heuristic candidates based on imports and file naming; this is not runtime coverage evidence.");
   if (index.files.length >= 10_000) warnings.push("The source-file scan reached its configured maximum. Increase --max-files to index larger repositories.");
+  const coverage = index.languageCoverage;
+  const unsupportedTotal = coverage ? Object.values(coverage.unsupported).reduce((total, count) => total + count, 0) : 0;
+  if (unsupportedTotal > 0 && coverage) {
+    const breakdown = Object.entries(coverage.unsupported)
+      .sort(([, a], [, b]) => b - a)
+      .slice(0, 5)
+      .map(([extension, count]) => `${extension} (${count})`)
+      .join(", ");
+    warnings.push(`${unsupportedTotal} source file(s) in languages without an analysis adapter were not analyzed: ${breakdown}. These files are excluded from symbols, imports and dependency context.`);
+  }
+  if (coverage?.fileLimitReached) warnings.push("The source-file walk reached its configured maximum, so language coverage may be incomplete.");
+
+  // Collect scanned paths for coverage-aware finding lifecycle reconciliation.
+  // This enables distinguishing "fixed" (scanned, no longer violating) from
+  // "unscanned" (not scanned, can't determine if fixed).
+  const scannedPaths = new Set<string>();
+  for (const file of index.files) scannedPaths.add(file.path);
+  for (const edge of index.dependencyEdges) {
+    scannedPaths.add(edge.from);
+    scannedPaths.add(edge.to);
+  }
+  for (const edge of index.packageEdges) {
+    scannedPaths.add(edge.from);
+    scannedPaths.add(edge.to);
+  }
+
+  const policyEvaluation = options.policies
+    ? await evaluateArchitecturePolicies(index, options.policies, {
+        ...(options.findingsStore ? { store: options.findingsStore } : {}),
+        ...(scannedPaths.size > 0 ? { scannedPaths: [...scannedPaths] } : {}),
+      })
+    : undefined;
+  if (policyEvaluation) {
+    warnings.push(...policyEvaluation.warnings);
+    if (policyEvaluation.violations.length > 0) {
+      warnings.push(`Architecture policies reported ${policyEvaluation.violations.length} violation(s) across ${policyEvaluation.evaluatedPolicies} evaluated polic${policyEvaluation.evaluatedPolicies === 1 ? "y" : "ies"}.`);
+    }
+    if (policyEvaluation.suppressed.length > 0) {
+      warnings.push(`${policyEvaluation.suppressed.length} policy violation(s) were suppressed by explicit exemptions.`);
+    }
+  }
 
   return {
     schemaVersion: "0.1.1",
@@ -151,6 +202,8 @@ export async function createRepositoryContextReport(
     tsconfigFiles: index.tsconfigFiles,
     changedFiles: changedContexts,
     impactedFiles,
+    languageCoverage: index.languageCoverage,
+    ...(policyEvaluation ? { policyEvaluation } : {}),
     warnings,
     inventory: index.files.map((file) => ({
       path: file.path,
@@ -242,6 +295,53 @@ export function renderMarkdownReport(report: RepositoryContextReport): string {
   for (const impacted of report.impactedFiles) {
     lines.push(`- \`${impacted.path}\` (depends on changed: ${impacted.changedDependencies.map((item) => `\`${item}\``).join(", ")})`);
   }
+  const coverage = report.languageCoverage;
+  lines.push("", "## Language coverage", "");
+  if (!coverage) {
+    lines.push("Coverage was not reported for this index.");
+  } else {
+    const supportedEntries = Object.entries(coverage.supported);
+    const unsupportedEntries = Object.entries(coverage.unsupported);
+    if (supportedEntries.length === 0 && unsupportedEntries.length === 0) {
+      lines.push("No recognized source files were found.");
+    } else {
+      if (supportedEntries.length > 0) {
+        lines.push("Analyzed:", "");
+        for (const [language, count] of supportedEntries) lines.push(`- ${language}: ${count} file(s)`);
+      }
+      if (unsupportedEntries.length > 0) {
+        lines.push("", "Recognized but not analyzed (no language adapter):", "");
+        for (const [extension, count] of unsupportedEntries) lines.push(`- ${extension}: ${count} file(s)`);
+      }
+    }
+    if (coverage.oversizedSkipped > 0) lines.push("", `- ${coverage.oversizedSkipped} recognized source file(s) were skipped for exceeding the size limit.`);
+    if (coverage.fileLimitReached) lines.push("", "- The file walk reached its configured maximum; coverage may be incomplete.");
+  }
+
+  const policyEvaluation = report.policyEvaluation;
+  lines.push("", "## Architecture policies", "");
+  if (!policyEvaluation) {
+    lines.push("No architecture policy document was supplied.");
+  } else {
+    lines.push(`Evaluated ${policyEvaluation.evaluatedPolicies} polic${policyEvaluation.evaluatedPolicies === 1 ? "y" : "ies"}.`, "");
+    if (policyEvaluation.violations.length === 0) {
+      lines.push("No policy violations detected.");
+    } else {
+      for (const violation of policyEvaluation.violations) {
+        lines.push(`- **[${violation.severity}]** \`${violation.policyId}\` (${violation.ruleType}) — ${violation.message}`);
+        lines.push(`  - Evidence: \`${violation.evidence}\``);
+        lines.push(`  - Location: \`${violation.path}\``);
+        lines.push(`  - Recommendation: ${violation.recommendation}`);
+      }
+    }
+    if (policyEvaluation.suppressed.length > 0) {
+      lines.push("", "Suppressed by exemption:", "");
+      for (const suppression of policyEvaluation.suppressed) {
+        lines.push(`- \`${suppression.policyId}\` (${suppression.fingerprint}) — ${suppression.reason} (actor: ${suppression.actor}${suppression.expires ? `, expires: ${suppression.expires}` : ", no expiry"})`);
+      }
+    }
+  }
+
   lines.push("", "## Warnings", "");
   if (report.warnings.length === 0) lines.push("None.");
   else for (const warning of report.warnings) lines.push(`- ${warning}`);

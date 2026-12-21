@@ -231,17 +231,20 @@ async function hasExistingReview(
   headSha: string,
   publisherLogin: string
 ): Promise<{ exists: boolean; reviewId: number | null }> {
-  const payload = await requestJson(fetchImpl, endpoint + "/reviews?per_page=100&page=1", token, "GET");
-  if (!Array.isArray(payload)) throw new GitHubReviewPublishError("GitHub returned an invalid pull-request reviews response.");
   const marker = reviewMarker(headSha);
-  for (const item of payload) {
-    if (!isRecord(item) || !isRecord(item.user) || typeof item.user.login !== "string"
-      || item.user.login.toLowerCase() !== publisherLogin.toLowerCase()
-      || typeof item.body !== "string" || item.commit_id !== headSha || !item.body.includes(marker)) continue;
-    return {
-      exists: true,
-      reviewId: typeof item.id === "number" && Number.isSafeInteger(item.id) ? item.id : null
-    };
+  for (let page = 1; ; page += 1) {
+    const payload = await requestJson(fetchImpl, endpoint + `/reviews?per_page=100&page=${page}`, token, "GET");
+    if (!Array.isArray(payload)) throw new GitHubReviewPublishError("GitHub returned an invalid pull-request reviews response.");
+    for (const item of payload) {
+      if (!isRecord(item) || !isRecord(item.user) || typeof item.user.login !== "string"
+        || item.user.login.toLowerCase() !== publisherLogin.toLowerCase()
+        || typeof item.body !== "string" || item.commit_id !== headSha || !item.body.includes(marker)) continue;
+      return {
+        exists: true,
+        reviewId: typeof item.id === "number" && Number.isSafeInteger(item.id) ? item.id : null
+      };
+    }
+    if (payload.length < 100) break;
   }
   return { exists: false, reviewId: null };
 }

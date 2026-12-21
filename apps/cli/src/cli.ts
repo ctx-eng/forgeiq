@@ -6,8 +6,16 @@ import type { OutputFormat, GitChangeSet, ReviewSeverity } from "@forgeiq/contra
 import { measureChangedLineCoverage, readCoverageReport, renderChangedLineCoverageMarkdown, renderCoverageMarkdown } from "@forgeiq/coverage";
 import { readGitChanges } from "@forgeiq/git";
 import { fetchGitHubPullRequest, renderGitHubPullRequestMarkdown } from "@forgeiq/github";
-import { createRepositoryContextReport, renderMarkdownReport, scanRepository } from "@forgeiq/repository-intel";
-import { OpenAICompatibleReviewProvider, renderCodeReviewMarkdown, reviewRepository } from "@forgeiq/reviewer";
+import { createRepositoryContextReport, readArchitecturePolicyDocument, renderMarkdownReport, scanRepository } from "@forgeiq/repository-intel";
+import { PostgresFindingsStore, type FindingsStore } from "@forgeiq/repository-intel/findings-store.js";
+import {
+  AnthropicReviewProvider,
+  GeminiReviewProvider,
+  OpenAICompatibleReviewProvider,
+  OpenAIResponsesReviewProvider,
+  renderCodeReviewMarkdown,
+  reviewRepository
+} from "@forgeiq/reviewer";
 
 export interface CliOptions {
   command: "scan" | "analyze" | "review" | "github-pr" | "coverage";
@@ -26,22 +34,29 @@ export interface CliOptions {
   coverageReport?: string | undefined;
   minSeverity?: ReviewSeverity;
   ai: boolean;
+  provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
   model?: string;
   apiKeyEnv: string;
   baseUrl?: string;
   maxModelCalls: number;
   maxOutputTokens: number;
+  maxAiFiles: number;
+  maxAiContextFiles: number;
+  maxAiInputChars: number;
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
   timeoutMs: number;
   maxRetries: number;
   structuredOutput: "json_schema" | "json_object";
+  policy?: string;
 }
 
 const VALUE_OPTIONS = new Set([
   "repo", "base", "head", "format", "out", "max-files", "cache-dir", "owner", "repository", "pull",
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
-  "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens"
+  "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
+  "max-ai-files", "max-ai-context-files", "max-ai-input-chars",
+  "provider", "policy"
 ]);
 
 function parseOptionalRate(value: string | undefined, label: string): number | undefined {
@@ -86,6 +101,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if ((base && !head) || (!base && head)) throw new Error("Provide both --base and --head, or neither.");
   if (commandToken === "scan" && (base || head)) throw new Error("The scan command does not accept --base or --head; use analyze or review.");
   if (commandToken === "github-pr" && (base || head)) throw new Error("The github-pr command does not accept --base or --head.");
+  if ((commandToken === "github-pr" || commandToken === "coverage") && values.has("policy")) {
+    throw new Error(`The ${commandToken} command does not accept --policy.`);
+  }
 
   const pullNumber = values.has("pull") ? Number(values.get("pull")) : undefined;
   if (commandToken === "github-pr" && (!values.get("owner") || !values.get("repository") || !Number.isSafeInteger(pullNumber) || (pullNumber ?? 0) < 1)) {
@@ -97,7 +115,16 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (minSeverityValue && !allowedSeverities.has(minSeverityValue as ReviewSeverity)) throw new Error("--min-severity must be critical, high, medium, low, or info.");
 
   const tokenEnv = values.get("token-env") ?? "GITHUB_TOKEN";
-  const apiKeyEnv = values.get("api-key-env") ?? "OPENAI_API_KEY";
+  const provider = (values.get("provider") ?? process.env.FORGEIQ_PROVIDER ?? "openai-compatible") as CliOptions["provider"];
+  if (!["openai-compatible", "openai-responses", "anthropic", "gemini"].includes(provider)) {
+    throw new Error("--provider must be openai-compatible, openai-responses, anthropic, or gemini.");
+  }
+  const defaultApiKeyEnv = provider === "anthropic"
+    ? "ANTHROPIC_API_KEY"
+    : provider === "gemini"
+      ? "GEMINI_API_KEY"
+      : "OPENAI_API_KEY";
+  const apiKeyEnv = values.get("api-key-env") ?? process.env.FORGEIQ_API_KEY_ENV ?? defaultApiKeyEnv;
   for (const [label, value] of [["--token-env", tokenEnv], ["--api-key-env", apiKeyEnv]] as const) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) throw new Error(`${label} must be a valid environment variable name.`);
   }
@@ -118,6 +145,15 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 128 || maxOutputTokens > 16_000) throw new Error("--max-output-tokens must be an integer between 128 and 16000.");
   const structuredOutput = values.get("structured-output") ?? "json_schema";
   if (structuredOutput !== "json_schema" && structuredOutput !== "json_object") throw new Error("--structured-output must be json_schema or json_object.");
+  const parsePositiveInt = (raw: string | undefined, fallback: number, label: string, max: number): number => {
+    if (raw === undefined) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > max) throw new Error(`${label} must be an integer between 1 and ${max}.`);
+    return parsed;
+  };
+  const maxAiFiles = parsePositiveInt(values.get("max-ai-files") ?? process.env.FORGEIQ_MAX_AI_FILES, 20, "--max-ai-files", 1_000);
+  const maxAiContextFiles = parsePositiveInt(values.get("max-ai-context-files") ?? process.env.FORGEIQ_MAX_AI_CONTEXT_FILES, 40, "--max-ai-context-files", 10_000);
+  const maxAiInputChars = parsePositiveInt(values.get("max-ai-input-chars") ?? process.env.FORGEIQ_MAX_AI_INPUT_CHARS, 400_000, "--max-ai-input-chars", 50_000_000);
   const inputCostPerMillion = parseOptionalRate(values.get("input-cost-per-1m") ?? process.env.FORGEIQ_INPUT_USD_PER_1M, "input-cost-per-1m");
   const outputCostPerMillion = parseOptionalRate(values.get("output-cost-per-1m") ?? process.env.FORGEIQ_OUTPUT_USD_PER_1M, "output-cost-per-1m");
   if ((inputCostPerMillion === undefined) !== (outputCostPerMillion === undefined)) {
@@ -142,17 +178,22 @@ export function parseCliArgs(argv: string[]): CliOptions {
     tokenEnv,
     ...(minSeverityValue ? { minSeverity: minSeverityValue as ReviewSeverity } : {}),
     ai,
+    provider,
     ...(model ? { model } : {}),
     apiKeyEnv,
     ...(baseUrl ? { baseUrl } : {}),
     maxModelCalls,
+    maxAiFiles,
+    maxAiContextFiles,
+    maxAiInputChars,
     timeoutMs,
     maxRetries,
     maxOutputTokens,
     structuredOutput,
     ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
     ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
-    coverageReport: values.get("coverage-report") ?? undefined
+    coverageReport: values.get("coverage-report") ?? undefined,
+    ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
 
@@ -162,7 +203,7 @@ function emptyChangeSet(root: string): GitChangeSet {
 
 function helpText(): string {
   return [
-    "ForgeIQ v0.2.1 — AI Engineering Intelligence",
+    "ForgeIQ v0.2.4 — AI Engineering Intelligence",
     "",
     "Usage:",
     "  forgeiq scan [--repo <path>] [--format markdown|json] [--out <path>] [--max-files <n>] [--cache-dir <path>] [--no-cache]",
@@ -173,6 +214,7 @@ function helpText(): string {
     "",
     "AI review configuration:",
     "  --ai                       Enable live specialist model review (off by default).",
+    "  --provider <name>          openai-compatible (default), openai-responses, anthropic, or gemini.",
     "  --model <name>             Model identifier; may also be set with FORGEIQ_MODEL.",
     "  --api-key-env <name>       Environment variable holding the API key (default OPENAI_API_KEY).",
     "  --base-url <url>           OpenAI-compatible API root (default https://api.openai.com/v1).",
@@ -180,12 +222,18 @@ function helpText(): string {
     "  --timeout-ms <n>           Per-request timeout, 1000–180000 (default 45000).",
     "  --max-retries <n>          Retry limit, 0–5 (default 2).",
     "  --max-output-tokens <n>    Maximum model output tokens, 128–16000 (default 2500).",
+    "  --max-ai-files <n>         Changed files per model request, 1–1000 (default 20).",
+    "  --max-ai-context-files <n> Related-context entries per review, 1–10000 (default 40).",
+    "  --max-ai-input-chars <n>   Aggregate source/context characters per request, 1–50000000 (default 400000).",
     "  --structured-output <v>    json_schema (default) or json_object.",
     "  --input-cost-per-1m <usd>  Optional input-token price per million tokens.",
     "  --output-cost-per-1m <usd> Optional output-token price per million tokens.",
     "",
     "Coverage configuration:",
     "  --coverage-report <path>   Path to coverage report (LCOV or Istanbul JSON).",
+    "",
+    "Architecture policies:",
+    "  --policy <path>            JSON policy document (version 1) evaluated against the repository graph.",
     "",
     "Security: API keys are read from environment variables, never CLI values or report files.",
     "The review engine validates each model finding against changed lines and exact source evidence.",
@@ -218,28 +266,60 @@ async function run(options: CliOptions): Promise<void> {
     ? await readGitChanges(options.repo, { ...(options.base ? { base: options.base } : {}), ...(options.head ? { head: options.head } : {}) })
     : null;
   const scanRoot = changes?.repositoryRoot ?? options.repo;
+  const policies = options.policy ? await readArchitecturePolicyDocument(options.policy) : undefined;
   const index = await scanRepository(scanRoot, {
     maxFiles: options.maxFiles,
     cache: !options.noCache,
     ...(options.cacheDirectory ? { cacheDirectory: options.cacheDirectory } : {})
   });
+
+  // Initialize findings store for persistent lifecycle management
+  let findingsStore: FindingsStore | undefined;
+  if (process.env.FORGEIQ_FINDINGS_STORE === "postgres") {
+    const { Pool } = await import("pg");
+    const sslMode = (process.env.FORGEIQ_POSTGRES_SSL ?? "disable").toLowerCase();
+    const ssl =
+      sslMode === "require" || sslMode === "true"
+        ? { rejectUnauthorized: true }
+        : sslMode === "no-verify"
+          ? { rejectUnauthorized: false }
+          : false;
+    const pool = new Pool({
+      connectionString: process.env.FORGEIQ_POSTGRES_URL!,
+      ssl,
+    });
+    findingsStore = new PostgresFindingsStore(pool);
+  } else if (process.env.FORGEIQ_FINDINGS_STORE === "jsonl") {
+    findingsStore = new (await import("@forgeiq/repository-intel/findings-store.js")).JsonlFindingsStore(
+      "./findings.jsonl"
+    );
+  }
   const effectiveChanges = changes ?? emptyChangeSet(index.root);
   const provider = options.ai
     ? (() => {
         const apiKey = process.env[options.apiKeyEnv];
         if (!apiKey) throw new Error(`Environment variable ${options.apiKeyEnv} is not set. Set it in your shell or secret manager; do not pass API keys as command-line arguments.`);
-        return new OpenAICompatibleReviewProvider({
+        const common = {
           apiKey,
           model: options.model!,
           ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
           timeoutMs: options.timeoutMs,
           maxRetries: options.maxRetries,
           maxOutputTokens: options.maxOutputTokens,
-          structuredOutput: options.structuredOutput,
           ...(options.inputCostPerMillion !== undefined && options.outputCostPerMillion !== undefined
             ? { pricing: { inputUsdPerMillion: options.inputCostPerMillion, outputUsdPerMillion: options.outputCostPerMillion } }
             : {})
-        });
+        };
+        if (options.provider === "openai-responses") {
+          return new OpenAIResponsesReviewProvider({ ...common, structuredOutput: options.structuredOutput });
+        }
+        if (options.provider === "anthropic") {
+          return new AnthropicReviewProvider(common);
+        }
+        if (options.provider === "gemini") {
+          return new GeminiReviewProvider(common);
+        }
+        return new OpenAICompatibleReviewProvider({ ...common, structuredOutput: options.structuredOutput });
       })()
     : undefined;
   let output: string;
@@ -247,13 +327,21 @@ async function run(options: CliOptions): Promise<void> {
     const report = await reviewRepository(index, effectiveChanges, {
       ...(options.minSeverity ? { minSeverity: options.minSeverity } : {}),
       maxModelCalls: options.maxModelCalls,
-      ...(provider ? { provider } : {})
+      budget: {
+        maxChangedFiles: options.maxAiFiles,
+        maxRelatedContextFiles: options.maxAiContextFiles,
+        maxInputCharacters: options.maxAiInputChars
+      },
+      ...(provider ? { provider } : {}),
+      ...(policies ? { policies } : {})
     });
     output = options.format === "json"
       ? `${JSON.stringify(report, null, 2)}\n`
       : renderCodeReviewMarkdown(report as Awaited<ReturnType<typeof reviewRepository>>);
   } else {
-    const report = await createRepositoryContextReport(index, effectiveChanges);
+    const report = await createRepositoryContextReport(index, effectiveChanges, {
+      ...(policies ? { policies } : {})
+    });
     output = options.format === "json"
       ? `${JSON.stringify(report, null, 2)}\n`
       : renderMarkdownReport(report as Awaited<ReturnType<typeof createRepositoryContextReport>>);

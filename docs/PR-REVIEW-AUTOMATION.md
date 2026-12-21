@@ -61,6 +61,16 @@ The intake function does not implement a database. Production storage must make 
 - A deterministic marker `<!-- forgeiq:v0.2.2 head:<sha> -->` plus the host-supplied publisher login prevents another publisher call from posting the same ForgeIQ review for that SHA when it appears in the first page of PR reviews. Reviews by other users or Apps do not suppress ForgeIQ. Host-side durable delivery and job idempotency are still required for concurrent workers and reliable retries.
 - Once GitHub accepts the review POST, the publisher preserves its review ID if the final PR-head read fails and returns `published_freshness_unknown`. If the read succeeds and detects a changed head, it returns `published_stale`.
 
+## Pull-request check runs
+
+`publishGitHubPullRequestCheckRun({ snapshot, result, deliveryId, token, policy, fetch })`
+
+- The check name is `ForgeIQ review`. It is tied to the exact PR head SHA and the delivery ID is recorded as `forgeiq:review:<deliveryId>`.
+- The default policy is `advisory`; advisory findings produce a neutral conclusion. No findings produce success.
+- Blocking behavior requires `policy: { mode: "blocking", blockingSeverityThreshold }`. The threshold defaults to `high`; findings at or above the threshold produce failure and lower-severity findings produce success.
+- Check output contains only file and severity totals plus delivery/commit correlation. Finding titles, messages, recommendations, source evidence and repository paths are never included.
+- The publisher rechecks the live PR before and after submission. Retries with the same delivery ID suppress duplicate check runs; a later delivery for the same head updates the existing ForgeIQ check instead of creating another run.
+
 ## GitHub App permissions
 
 The host needs:
@@ -68,6 +78,7 @@ The host needs:
 - Contents: read, for fetching/checking out reviewed source.
 - Pull requests: read, for webhook processing and PR snapshot retrieval.
 - Pull requests: write, to submit PR reviews and inline comments.
+- Checks: write, only when check-run publishing is enabled (`policy` on `processGitHubPullRequestReviewJob`, or `FORGEIQ_WORKER_CHECK_POLICY` on the hosted worker).
 
 Subscribe to `pull_request` actions `opened`, `synchronize`, `reopened`, and `ready_for_review`. Keep webhook secrets, App private keys and installation tokens out of source code, logs, review bodies and queue payloads.
 
@@ -99,6 +110,7 @@ Apply the migrations before creating the adapter:
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/github/migrations/001_github_review_queue.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/github/migrations/002_github_review_queue_fencing.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f packages/github/migrations/003_github_review_worker_heartbeats.sql
 ```
 
 Use the host's existing PostgreSQL pool (no database driver is bundled by ForgeIQ):

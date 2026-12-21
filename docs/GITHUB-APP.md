@@ -10,10 +10,31 @@ Create a GitHub App and configure a webhook secret. Grant only the repository pe
 - Contents: read.
 - Pull requests: read, for PR metadata and file patches.
 - Pull requests: write, for publishing review comments.
+- Checks: write, only when the worker check-run policy (`FORGEIQ_WORKER_CHECK_POLICY`) is enabled.
 
 Subscribe to the `pull_request` event. The review worker queues `opened`, `synchronize`, `reopened` and `ready_for_review`. Other actions are normalized but not queued by the default intake.
 
-Store the App ID, private key and webhook secret in a secret manager. Do not put these values in repository configuration, job payloads, index snapshots, logs or PR report output.
+Store the App ID, private key and webhook secret in a secret manager. `@forgeiq/github` exposes `SecretManager`, `EnvironmentSecretManager` and `loadGitHubAppCredentials` for host integration. Use secret environment injection or mounted secret files; direct source configuration is not supported. Do not put these values in repository configuration, job payloads, index snapshots, logs or PR report output.
+
+Secret access can be audited by supplying an `audit` callback to `EnvironmentSecretManager`. The callback receives only the secret name and an access result (`read`, `missing` or `error`), never the value. Route these events to the host policy/audit log.
+
+## Credential rotation
+
+Private-key rotation:
+
+1. Generate a new GitHub App private key in GitHub and store it in the secret manager under a new version or staged name.
+2. Update the hosted worker secret reference and verify secret access/audit events.
+3. Perform a rolling deployment. The new process loads the new key; no source or queue job change is required.
+4. Revoke the old key in GitHub only after old workers have drained and stopped.
+
+Webhook-secret rotation:
+
+1. Configure a new webhook secret in GitHub and stage the new value in the secret manager.
+2. Update the hosted receiver secret reference and perform a rolling deployment.
+3. Prefer a brief overlap window when the host supports it. Never include the old or new secret in webhook payloads or logs.
+4. Complete the GitHub webhook configuration change, verify signed deliveries, then revoke the old secret from the manager.
+
+Installation access tokens are created for individual jobs and remain only in process memory. They expire quickly and must not be persisted, logged or copied into queue payloads or reports.
 
 ## Webhook intake and durable delivery
 
@@ -24,7 +45,7 @@ Store the App ID, private key and webhook secret in a secret manager. Do not put
 5. Implement `enqueue` using a durable unique constraint on the GitHub delivery ID. Prefer one database transaction that writes the inbox/deduplication row and an outbox job. Return `{ accepted: false }` for an already-recorded delivery.
 6. Acknowledge the webhook only after the transaction has committed. If persistence fails, return a retryable HTTP error so GitHub can redeliver it.
 
-The queue job stores the normalized event and delivery ID only. Do not put the App private key or installation token in the message. v0.2.3 includes `PostgresGitHubReviewQueue`; apply `packages/github/migrations/001_github_review_queue.sql` and `packages/github/migrations/002_github_review_queue_fencing.sql`, then pass `enqueue: (job) => queue.enqueue(job)` to the webhook intake helper. The adapter stores the delivery inbox row and job atomically.
+The queue job stores the normalized event and delivery ID only. Do not put the App private key or installation token in the message. Apply migrations `001`, `002` and `003` in order, then pass `enqueue: (job) => queue.enqueue(job)` to the webhook intake helper. The adapter stores the delivery inbox row and job atomically.
 
 ## Worker integration
 
@@ -103,3 +124,85 @@ The review publisher independently checks the current PR head before submitting,
 ## Scope boundary
 
 This package supplies the intake and worker orchestration logic plus an optional PostgreSQL inbox/queue adapter (`PostgresGitHubReviewQueue`) and its migrations. It does not provision the database, deploy the application, host an HTTP server, or supervise worker processes. Database provisioning and migrations, connection-pool sizing, an operational outbox/retention policy, the isolated checkout sandbox, observability stack and live GitHub App deployment remain host responsibilities. Hosts that use a different queue backend must implement the equivalent durable-intake and fenced-lease contract.
+
+## Hosted webhook receiver
+
+The `@forgeiq/webhook` app deploys the signed-HTTP receiver around the existing PostgreSQL queue:
+
+```bash
+FORGEIQ_POSTGRES_URL="postgresql://..." \
+FORGEIQ_GITHUB_WEBHOOK_SECRET="<GitHub webhook secret>" \
+pnpm --filter @forgeiq/webhook start
+```
+
+## Live GitHub App acceptance
+
+The live acceptance runner is fail-closed and opt-in. It requires an approved disposable repository,
+an installed GitHub App, a deployed HTTPS webhook receiver, and explicit environment opt-in:
+
+```bash
+FORGEIQ_LIVE_GITHUB_SMOKE=1 \
+FORGEIQ_LIVE_GITHUB_ACCOUNT="<approved-account-name>" \
+FORGEIQ_LIVE_GITHUB_OWNER="<disposable-owner>" \
+FORGEIQ_LIVE_GITHUB_REPOSITORY="<disposable-repository>" \
+FORGEIQ_LIVE_GITHUB_PULL_NUMBER="123" \
+FORGEIQ_LIVE_GITHUB_INSTALLATION_ID="456" \
+FORGEIQ_LIVE_GITHUB_PUBLISHER_LOGIN="<app-slug>[bot]" \
+FORGEIQ_GITHUB_APP_ID="<app-id>" \
+FORGEIQ_GITHUB_APP_PRIVATE_KEY="<pem-private-key>" \
+FORGEIQ_GITHUB_WEBHOOK_SECRET="<webhook-secret>" \
+pnpm test:live:github
+```
+
+Private keys and secrets may instead be provided through the existing `_FILE` secret-manager
+variables. The runner does not print token, key or webhook-secret values.
+
+Set `FORGEIQ_LIVE_GITHUB_WEBHOOK_URL` to the deployed HTTPS `/webhooks/github` URL to exercise
+signed webhook intake and duplicate delivery. The URL must not contain credentials, query
+parameters or fragments. Set `FORGEIQ_LIVE_GITHUB_DELIVERY_ID` only when a stable, human-recorded
+delivery ID is needed.
+
+The disposable pull request must be open and non-draft, and must contain at least one added line.
+The runner:
+
+- exchanges the App JWT for a short-lived installation token;
+- verifies `pull_requests:write`, `contents:read` and `metadata:read` installation permissions;
+- fetches the live pull request and verifies the App installation's reported permissions;
+- sends a signed webhook and repeats it with the same delivery ID;
+- publishes one synthetic static finding at an added line and verifies its commit SHA;
+- repeats review publication and verifies duplicate suppression;
+- verifies stale-head, closed and draft behavior against deliberately constructed snapshots.
+
+The synthetic review is real, advisory and publishable only by the configured bot. Remove or close
+the disposable pull request after the human acceptance review. Record the delivery ID, pull-request
+URL, reviewed head SHA, publication/duplicate/stale outcomes and reviewer identity in the
+operator-controlled acceptance record, not in repository source or CI logs.
+
+The receiver applies the queue and worker-heartbeat migrations at startup, reads the exact raw request body, verifies `x-hub-signature-256`, and exposes:
+
+- `POST /webhooks/github` for GitHub pull-request deliveries.
+- `GET /healthz` for platform health checks.
+- `GET /readyz` for PostgreSQL readiness checks.
+- `GET /metrics` for bearer-authenticated Prometheus queue, worker and webhook lifecycle metrics.
+- `202` for queued and duplicate deliveries.
+- `400` for malformed payloads.
+- `401` for invalid signatures.
+- `413` for bodies above `FORGEIQ_WEBHOOK_MAX_BODY_BYTES` (default 1 MiB).
+- `503` with `Retry-After: 5` when PostgreSQL persistence fails.
+
+For a platform-managed TLS deployment, terminate TLS at the platform load balancer and keep the container on HTTP. Render's `render.yaml` provisions the PostgreSQL database and HTTPS web service. Set `FORGEIQ_GITHUB_WEBHOOK_SECRET` as a secret in the Render dashboard before the first deployment.
+
+Worker hosts should pass an observer to `runGitHubReviewWorkerOnce` and call that method on every
+polling cycle; this updates the shared PostgreSQL worker liveness record and emits claim, heartbeat,
+lease-loss, retry, dead-letter, review-outcome and acknowledgement observations. Export these fixed
+events to the same metrics/log backend as the receiver. Lifecycle logs include delivery, installation,
+repository and PR correlation only; never log webhook bodies, review/source content, credentials, or
+exception messages. See `docs/PRODUCTION-OPERATIONS.md` for the dashboard and alert rules.
+
+The app can also terminate TLS directly when both certificate files are available:
+
+```bash
+FORGEIQ_TLS_CERT_PATH=/run/secrets/tls.crt \
+FORGEIQ_TLS_KEY_PATH=/run/secrets/tls.key \
+pnpm --filter @forgeiq/webhook start
+```

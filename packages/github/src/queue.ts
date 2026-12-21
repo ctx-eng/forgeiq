@@ -90,6 +90,60 @@ export interface DeadLetteredGitHubReviewJob {
   invalidPayload?: boolean;
 }
 
+export interface GitHubReviewQueueOperationalSnapshot {
+  queued: number;
+  leased: number;
+  expiredLeases: number;
+  deadLetters: number;
+  oldestQueuedAgeSeconds: number;
+  activeWorkers: number;
+  eventCounts: Array<{ event: string; outcome: string; count: number }>;
+}
+
+export type GitHubReviewRetentionCategory = "completed_jobs" | "dead_letter_jobs" | "deliveries";
+
+/** Rows selected for deletion in one retention batch, passed to the optional archive hook before removal. */
+export interface GitHubReviewRetentionArchiveBatch {
+  category: GitHubReviewRetentionCategory;
+  rows: Array<Record<string, unknown>>;
+}
+
+export interface GitHubReviewRetentionOptions {
+  /** Days a completed job row is retained before it becomes eligible for deletion. Default 30. */
+  completedJobRetentionDays?: number;
+  /** Days a dead-letter job row is retained before it becomes eligible for deletion. Default 30. */
+  deadLetterRetentionDays?: number;
+  /**
+   * Minimum age of a webhook delivery row before it may be removed once no job
+   * references it. This preserves the webhook deduplication window. Default 30.
+   */
+  deliveryRetentionDays?: number;
+  /** Maximum rows deleted per category per batch. Default 1000, allowed 1–10000. */
+  batchSize?: number;
+  /** Maximum batch iterations per run. Default 100, allowed 1–10000. */
+  maxBatches?: number;
+  /** Report eligible rows without deleting anything. Defaults to true for safety. */
+  dryRun?: boolean;
+  /** Operator identity recorded with the run; safe identifier characters only. */
+  operator?: string;
+  /**
+   * Optional archive/export hook invoked inside each batch transaction after rows are
+   * selected and before they are deleted. Throwing aborts that batch and the run.
+   */
+  archive?: (batch: GitHubReviewRetentionArchiveBatch) => Promise<void>;
+}
+
+export interface GitHubReviewRetentionReport {
+  dryRun: boolean;
+  operator: string | null;
+  retentionDays: { completedJobs: number; deadLetterJobs: number; deliveries: number };
+  eligible: { completedJobs: number; deadLetterJobs: number; deliveries: number };
+  deleted: { completedJobs: number; deadLetterJobs: number; deliveries: number };
+  batches: number;
+  /** True when maxBatches stopped the run while eligible rows may remain. */
+  truncated: boolean;
+}
+
 interface QueueJobRow extends Record<string, unknown> {
   id: string | number;
   delivery_id: string;
@@ -275,6 +329,37 @@ function validateDelayMs(value: number): number {
   return value;
 }
 
+function validateRetentionDays(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < 1 || value > 3_650) {
+    throw new GitHubReviewQueueError("retention days must be an integer between 1 and 3650.");
+  }
+  return value;
+}
+
+function validateRetentionBatchSize(value: number | undefined, fallback: number, maximum: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
+    throw new GitHubReviewQueueError(`retention batch limit must be an integer between 1 and ${maximum}.`);
+  }
+  return value;
+}
+
+async function incrementOperationalObservation(
+  client: PgConnectionLike,
+  event: string,
+  outcome = "",
+  amount = 1
+): Promise<void> {
+  await client.query(
+    `INSERT INTO forgeiq_github_review_observations (event_name, outcome, value)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (event_name, outcome)
+     DO UPDATE SET value = forgeiq_github_review_observations.value + EXCLUDED.value`,
+    [event, outcome, amount]
+  );
+}
+
 function validateFailureCode(value: string): GitHubReviewFailureCode {
   if (!GITHUB_REVIEW_FAILURE_CODE_SET.has(value)) {
     throw new GitHubReviewQueueError(
@@ -318,6 +403,89 @@ async function withTransaction<T>(pool: PgPoolLike, action: (client: PgConnectio
 export class PostgresGitHubReviewQueue {
   constructor(private readonly pool: PgPoolLike) {}
 
+  async checkHealth(): Promise<void> {
+    await withClient(this.pool, async (client) => {
+      await client.query("SELECT 1");
+    });
+  }
+
+  async heartbeatWorker(workerIdInput: string): Promise<void> {
+    const workerId = validateWorkerId(workerIdInput);
+    await withClient(this.pool, async (client) => {
+      await client.query(
+        "DELETE FROM forgeiq_github_review_workers WHERE last_seen_at < clock_timestamp() - interval '7 days'"
+      );
+      await client.query(
+        `INSERT INTO forgeiq_github_review_workers (worker_id, last_seen_at)
+         VALUES ($1, clock_timestamp())
+         ON CONFLICT (worker_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at`,
+        [workerId]
+      );
+    });
+  }
+
+  async getOperationalSnapshot(workerHeartbeatWindowSeconds = 90): Promise<GitHubReviewQueueOperationalSnapshot> {
+    if (!Number.isSafeInteger(workerHeartbeatWindowSeconds) || workerHeartbeatWindowSeconds < 10
+      || workerHeartbeatWindowSeconds > 3600) {
+      throw new GitHubReviewQueueError("worker heartbeat window must be between 10 and 3600 seconds.");
+    }
+    return withClient(this.pool, async (client) => {
+      const result = await client.query<Record<string, unknown>>(
+        `SELECT
+           count(*) FILTER (WHERE state = 'queued') AS queued,
+           count(*) FILTER (WHERE state = 'leased') AS leased,
+           count(*) FILTER (WHERE state = 'leased' AND locked_until <= clock_timestamp()) AS expired_leases,
+           count(*) FILTER (WHERE state = 'dead_letter') AS dead_letters,
+           COALESCE(extract(epoch FROM clock_timestamp() - min(created_at)
+             FILTER (WHERE state = 'queued')), 0) AS oldest_queued_age_seconds,
+           (SELECT count(*) FROM forgeiq_github_review_workers
+             WHERE last_seen_at > clock_timestamp() - ($1 * interval '1 second')) AS active_workers
+         FROM forgeiq_github_review_jobs`,
+        [workerHeartbeatWindowSeconds]
+      );
+      const row = result.rows[0] ?? {};
+      const numeric = (name: string): number => {
+        const value = Number(row[name] ?? 0);
+        return Number.isFinite(value) && value >= 0 ? value : 0;
+      };
+      const eventCounts = await client.query<Record<string, unknown>>(
+        "SELECT event_name, outcome, value FROM forgeiq_github_review_observations"
+      );
+      return {
+        queued: numeric("queued"),
+        leased: numeric("leased"),
+        expiredLeases: numeric("expired_leases"),
+        deadLetters: numeric("dead_letters"),
+        oldestQueuedAgeSeconds: numeric("oldest_queued_age_seconds"),
+        activeWorkers: numeric("active_workers"),
+        eventCounts: eventCounts.rows.map((item) => ({
+          event: typeof item.event_name === "string" ? item.event_name : "unknown",
+          outcome: typeof item.outcome === "string" ? item.outcome : "",
+          count: Number.isFinite(Number(item.value)) ? Number(item.value) : 0
+        }))
+      };
+    });
+  }
+
+  async recordObservation(event: string, outcome?: string): Promise<void> {
+    const allowedEvents = new Set([
+      "webhook_received", "webhook_queued", "webhook_duplicate", "webhook_ignored", "webhook_rejected",
+      "worker_heartbeat", "job_claimed", "job_heartbeat", "job_acknowledged", "job_retried",
+      "job_dead_lettered", "lease_lost", "review_outcome"
+    ]);
+    const allowedOutcomes = new Set([
+      "", "published", "duplicate", "stale", "published_stale", "published_freshness_unknown",
+      "closed", "draft", "queued", "dead_letter", "ignored", "rejected"
+    ]);
+    const normalizedOutcome = outcome ?? "";
+    if (!allowedEvents.has(event) || !allowedOutcomes.has(normalizedOutcome)) {
+      throw new GitHubReviewQueueError("Unsupported operational observation.");
+    }
+    await withClient(this.pool, async (client) => {
+      await incrementOperationalObservation(client, event, normalizedOutcome);
+    });
+  }
+
   /** Inserts the delivery inbox row and queue row in one transaction. */
   async enqueue(jobInput: GitHubPullRequestReviewJob): Promise<{ accepted: boolean }> {
     const job = normalizeJob(jobInput);
@@ -350,7 +518,7 @@ export class PostgresGitHubReviewQueue {
     const maxAttempts = validateMaxAttempts(options.maxAttempts ?? 5);
 
     return withTransaction(this.pool, async (client) => {
-      await client.query(
+      const exhausted = await client.query<{ id: string }>(
         `UPDATE forgeiq_github_review_jobs
          SET state = 'dead_letter',
              locked_by = NULL,
@@ -361,9 +529,13 @@ export class PostgresGitHubReviewQueue {
              updated_at = clock_timestamp()
          WHERE state = 'leased'
            AND locked_until <= clock_timestamp()
-           AND attempts >= $1`,
+           AND attempts >= $1
+         RETURNING id`,
         [maxAttempts]
       );
+      if (exhausted.rows.length > 0) {
+        await incrementOperationalObservation(client, "job_dead_lettered", "dead_letter", exhausted.rows.length);
+      }
 
       for (;;) {
         const candidates = await client.query<QueueJobRow>(
@@ -392,7 +564,7 @@ export class PostgresGitHubReviewQueue {
         if (!parsed) {
           // Keep a malformed row from blocking every later job. Dead-letter it inside the
           // same transaction, commit that transition, and continue with the next candidate.
-          await client.query(
+          const deadLetter = await client.query<{ id: string }>(
             `UPDATE forgeiq_github_review_jobs
              SET state = 'dead_letter',
                  locked_by = NULL,
@@ -401,9 +573,13 @@ export class PostgresGitHubReviewQueue {
                  last_error_code = 'INVALID_JOB',
                  dead_lettered_at = clock_timestamp(),
                  updated_at = clock_timestamp()
-             WHERE id = $1 AND state IN ('queued', 'leased')`,
+             WHERE id = $1 AND state IN ('queued', 'leased')
+             RETURNING id`,
             [candidate.id]
           );
+          if (deadLetter.rows.length > 0) {
+            await incrementOperationalObservation(client, "job_dead_lettered", "dead_letter");
+          }
           continue;
         }
 
@@ -622,5 +798,150 @@ export class PostgresGitHubReviewQueue {
       );
       return result.rows.length > 0;
     });
+  }
+
+  /**
+   * Deletes expired completed/dead-letter job rows and orphaned webhook delivery rows
+   * in bounded, per-batch transactions. Queued, leased and recently completed rows are
+   * never selected, and delivery rows are removed only after they are older than the
+   * deduplication window and no job references them. Defaults to a non-mutating dry run.
+   */
+  async runRetention(options: GitHubReviewRetentionOptions = {}): Promise<GitHubReviewRetentionReport> {
+    const completedDays = validateRetentionDays(options.completedJobRetentionDays, 30);
+    const deadLetterDays = validateRetentionDays(options.deadLetterRetentionDays, 30);
+    const deliveryDays = validateRetentionDays(options.deliveryRetentionDays, 30);
+    const batchSize = validateRetentionBatchSize(options.batchSize, 1_000, 10_000);
+    const maxBatches = validateRetentionBatchSize(options.maxBatches, 100, 10_000);
+    const dryRun = options.dryRun !== false;
+    const operator = options.operator === undefined ? null : validateWorkerId(options.operator);
+    const archive = options.archive;
+
+    const eligible = await withClient(this.pool, async (client) => {
+      const result = await client.query<Record<string, unknown>>(
+        `SELECT
+           count(*) FILTER (
+             WHERE state = 'completed'
+               AND completed_at < clock_timestamp() - ($1 * INTERVAL '1 day')
+           ) AS completed_jobs,
+           count(*) FILTER (
+             WHERE state = 'dead_letter'
+               AND dead_lettered_at < clock_timestamp() - ($2 * INTERVAL '1 day')
+           ) AS dead_letter_jobs,
+           (SELECT count(*)
+              FROM forgeiq_github_webhook_deliveries d
+             WHERE d.received_at < clock_timestamp() - ($3 * INTERVAL '1 day')
+               AND NOT EXISTS (
+                 SELECT 1 FROM forgeiq_github_review_jobs j
+                 WHERE j.delivery_id = d.delivery_id
+               )) AS deliveries
+         FROM forgeiq_github_review_jobs`,
+        [completedDays, deadLetterDays, deliveryDays]
+      );
+      const row = result.rows[0] ?? {};
+      const count = (name: string): number => {
+        const value = Number(row[name] ?? 0);
+        return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+      };
+      return {
+        completedJobs: count("completed_jobs"),
+        deadLetterJobs: count("dead_letter_jobs"),
+        deliveries: count("deliveries")
+      };
+    });
+
+    const report: GitHubReviewRetentionReport = {
+      dryRun,
+      operator,
+      retentionDays: { completedJobs: completedDays, deadLetterJobs: deadLetterDays, deliveries: deliveryDays },
+      eligible,
+      deleted: { completedJobs: 0, deadLetterJobs: 0, deliveries: 0 },
+      batches: 0,
+      truncated: false
+    };
+    if (dryRun) return report;
+
+    const deleteBatch = async (
+      client: PgConnectionLike,
+      category: GitHubReviewRetentionCategory,
+      selectSql: string,
+      selectValues: unknown[],
+      deleteSql: string,
+      deleteValuesFor: (ids: unknown[]) => unknown[]
+    ): Promise<number> => {
+      const candidates = await client.query<Record<string, unknown>>(selectSql, selectValues);
+      if (candidates.rows.length === 0) return 0;
+      if (archive) {
+        await archive({
+          category,
+          rows: candidates.rows.map((row) => ({ ...row }))
+        });
+      }
+      const ids = candidates.rows.map((row) => row.id ?? row.delivery_id);
+      const removed = await client.query(deleteSql, deleteValuesFor(ids));
+      const count = removed.rowCount ?? removed.rows.length;
+      if (count > 0) await incrementOperationalObservation(client, "retention_rows_deleted", category, count);
+      return count;
+    };
+
+    let truncated = false;
+    for (let batch = 0; batch < maxBatches; batch += 1) {
+      const iteration = await withTransaction(this.pool, async (client) => {
+        // Jobs are removed before deliveries so newly orphaned inbox rows become
+        // eligible within the same batch only after their dependent jobs are gone.
+        const completed = await deleteBatch(
+          client,
+          "completed_jobs",
+          `SELECT id, delivery_id, payload, completed_at
+             FROM forgeiq_github_review_jobs
+            WHERE state = 'completed'
+              AND completed_at < clock_timestamp() - ($1 * INTERVAL '1 day')
+            ORDER BY completed_at ASC, id ASC
+            LIMIT $2`,
+          [completedDays, batchSize],
+          "DELETE FROM forgeiq_github_review_jobs WHERE id = ANY($1::bigint[])",
+          (ids) => [ids]
+        );
+        const deadLetters = await deleteBatch(
+          client,
+          "dead_letter_jobs",
+          `SELECT id, delivery_id, payload, dead_lettered_at, last_error_code
+             FROM forgeiq_github_review_jobs
+            WHERE state = 'dead_letter'
+              AND dead_lettered_at < clock_timestamp() - ($1 * INTERVAL '1 day')
+            ORDER BY dead_lettered_at ASC, id ASC
+            LIMIT $2`,
+          [deadLetterDays, batchSize],
+          "DELETE FROM forgeiq_github_review_jobs WHERE id = ANY($1::bigint[])",
+          (ids) => [ids]
+        );
+        const deliveries = await deleteBatch(
+          client,
+          "deliveries",
+          `SELECT d.delivery_id, d.received_at
+             FROM forgeiq_github_webhook_deliveries d
+            WHERE d.received_at < clock_timestamp() - ($1 * INTERVAL '1 day')
+              AND NOT EXISTS (
+                SELECT 1 FROM forgeiq_github_review_jobs j
+                WHERE j.delivery_id = d.delivery_id
+              )
+            ORDER BY d.received_at ASC, d.delivery_id ASC
+            LIMIT $2`,
+          [deliveryDays, batchSize],
+          "DELETE FROM forgeiq_github_webhook_deliveries WHERE delivery_id = ANY($1::text[])",
+          (ids) => [ids]
+        );
+        return { completed, deadLetters, deliveries };
+      });
+
+      report.batches += 1;
+      report.deleted.completedJobs += iteration.completed;
+      report.deleted.deadLetterJobs += iteration.deadLetters;
+      report.deleted.deliveries += iteration.deliveries;
+      const iterationTotal = iteration.completed + iteration.deadLetters + iteration.deliveries;
+      if (iterationTotal === 0) break;
+      if (batch === maxBatches - 1) truncated = true;
+    }
+    report.truncated = truncated;
+    return report;
   }
 }

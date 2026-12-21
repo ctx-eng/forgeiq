@@ -170,7 +170,7 @@ function snapshotFor(delivery: GitHubPullRequestReviewJob): GitHubPullRequestSna
 
 function reviewFor(delivery: GitHubPullRequestReviewJob): CodeReviewResult {
   return {
-    schemaVersion: "0.2.1",
+    schemaVersion: "0.2.4",
     generatedAt: new Date().toISOString(),
     repository: { root: "/workspace/sample", name: "sample" },
     git: {

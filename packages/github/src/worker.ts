@@ -17,7 +17,14 @@ import {
   type PublishGitHubPullRequestReviewOptions,
   type PublishGitHubPullRequestReviewResult
 } from "./review-publisher.js";
+import {
+  publishGitHubPullRequestCheckRun,
+  type GitHubCheckFetch,
+  type GitHubReviewCheckPolicyOption,
+  type PublishGitHubPullRequestCheckResult
+} from "./check-run-publisher.js";
 import { parseGitHubPullRequestWebhook, verifyGitHubWebhookSignature, type GitHubPullRequestWebhookEvent } from "./webhook.js";
+import { correlationForJob, observeSafely, type GitHubReviewObserver } from "./observability.js";
 
 const REVIEW_ACTIONS = new Set(["opened", "synchronize", "reopened", "ready_for_review"]);
 
@@ -35,6 +42,7 @@ export interface AcceptGitHubPullRequestWebhookOptions {
   deliveryId: string | null | undefined;
   webhookSecret: string;
   now?: Date;
+  observer?: GitHubReviewObserver;
   /**
    * Must durably enqueue the job and enforce a unique constraint on deliveryId.
    * Prefer inserting the inbox record and outbox/queue item in one database transaction.
@@ -83,6 +91,7 @@ export async function acceptGitHubPullRequestWebhook(
   }
 
   if (!REVIEW_ACTIONS.has(event.action)) {
+    observeSafely(options.observer, { type: "webhook_ignored" });
     return { status: "ignored", reason: "unsupported_action", action: event.action };
   }
   if (typeof options.deliveryId !== "string" || !/^[A-Za-z0-9-]{1,128}$/.test(options.deliveryId)) {
@@ -104,15 +113,27 @@ export async function acceptGitHubPullRequestWebhook(
 
   // If persistence fails, propagate the error so the webhook endpoint can return a retryable failure.
   const persisted = await options.enqueue(job);
-  return persisted.accepted
-    ? { status: "queued", deliveryId: options.deliveryId, job }
-    : { status: "duplicate", deliveryId: options.deliveryId };
+  if (persisted.accepted) {
+    observeSafely(options.observer, { type: "webhook_queued", correlation: correlationForJob(job) });
+    return { status: "queued", deliveryId: options.deliveryId, job };
+  }
+  observeSafely(options.observer, { type: "webhook_duplicate", correlation: correlationForJob(job) });
+  return { status: "duplicate", deliveryId: options.deliveryId };
 }
 
 export interface GitHubPullRequestReviewWorkerDependencies {
   createInstallationToken?: (options: CreateGitHubInstallationTokenOptions) => Promise<GitHubInstallationToken>;
   fetchPullRequest?: (options: FetchGitHubPullRequestOptions) => Promise<GitHubPullRequestSnapshot>;
   publishReview?: (options: PublishGitHubPullRequestReviewOptions) => Promise<PublishGitHubPullRequestReviewResult>;
+  publishCheck?: (options: {
+    snapshot: GitHubPullRequestSnapshot;
+    result: CodeReviewResult;
+    deliveryId: string;
+    token: string;
+    policy?: GitHubReviewCheckPolicyOption;
+    apiBaseUrl?: string;
+    fetch?: GitHubCheckFetch;
+  }) => Promise<PublishGitHubPullRequestCheckResult>;
 }
 
 export interface ProcessGitHubPullRequestReviewJobOptions {
@@ -128,6 +149,10 @@ export interface ProcessGitHubPullRequestReviewJobOptions {
   tokenFetch?: GitHubTokenFetch;
   pullRequestFetch?: GitHubFetch;
   reviewFetch?: GitHubReviewFetch;
+  /** Advisory by default. Blocking is only enabled when an explicit policy is provided. */
+  checkPolicy?: GitHubReviewCheckPolicyOption;
+  checkFetch?: GitHubCheckFetch;
+  publishCheck?: GitHubPullRequestReviewWorkerDependencies["publishCheck"];
   dependencies?: GitHubPullRequestReviewWorkerDependencies;
   /** Aborted when the queue lease is lost so long-running analysis can stop early. */
   signal?: AbortSignal;
@@ -164,7 +189,12 @@ export type ProcessGitHubPullRequestReviewJobResult =
       currentBaseSha: string;
     }
   | { status: "skipped"; reason: "files_truncated"; deliveryId: string; headSha: string }
-  | { status: "completed"; deliveryId: string; publication: PublishGitHubPullRequestReviewResult };
+  | {
+      status: "completed";
+      deliveryId: string;
+      publication: PublishGitHubPullRequestReviewResult;
+      check?: PublishGitHubPullRequestCheckResult;
+    };
 
 export class GitHubReviewWorkerError extends Error {
   constructor(message: string) {
@@ -286,5 +316,18 @@ export async function processGitHubPullRequestReviewJob(
     ...(options.maxInlineComments === undefined ? {} : { maxInlineComments: options.maxInlineComments })
   };
   const publication = await publish(publishOptions);
-  return { status: "completed", deliveryId: job.deliveryId, publication };
+  const publishCheck = options.publishCheck ?? options.dependencies?.publishCheck;
+  if (!publishCheck && !options.checkPolicy) {
+    return { status: "completed", deliveryId: job.deliveryId, publication };
+  }
+  const check = await (publishCheck ?? publishGitHubPullRequestCheckRun)({
+    snapshot,
+    result: review,
+    deliveryId: job.deliveryId,
+    token: installation.token,
+    ...(options.checkPolicy === undefined ? {} : { policy: options.checkPolicy }),
+    ...(options.apiBaseUrl === undefined ? {} : { apiBaseUrl: options.apiBaseUrl }),
+    ...(options.checkFetch === undefined ? {} : { fetch: options.checkFetch })
+  });
+  return { status: "completed", deliveryId: job.deliveryId, publication, check };
 }

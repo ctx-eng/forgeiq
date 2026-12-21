@@ -1,6 +1,6 @@
 {
   "name": "@forgeiq/github",
-  "version": "0.2.1",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,7 +8,8 @@
   },
   "types": "./dist/index.d.ts",
   "dependencies": {
-    "@forgeiq/contracts": "workspace:*"
+    "@forgeiq/contracts": "workspace:*",
+    "@forgeiq/git": "workspace:*"
   },
   "devDependencies": {
     "pg": "^8.16.3"
@@ -16,6 +17,8 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
-    "test": "node --test dist/*.test.js"
+    "test": "node --test dist/*.test.js",
+    "test:postgres": "pnpm build && node --test dist/queue.postgres.integration.test.js",
+    "test:live:github": "pnpm build && node scripts/live-github-app-acceptance.mjs"
   }
 }

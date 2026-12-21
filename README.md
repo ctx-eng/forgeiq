@@ -2,17 +2,36 @@
 
 **AI Engineering Intelligence — Understand · Review · Test · Build**
 
-**Current release:** `v0.2.1` · TypeScript monorepo · Node.js 22+
+**Current release:** `v0.2.4` · TypeScript monorepo · Node.js 22+
 
-ForgeIQ combines repository intelligence, deterministic code checks and evidence-validated AI review. The current release adds a real OpenAI-compatible model adapter, five specialist review passes, model routing and usage telemetry. AI calls are explicitly opt-in; a normal review remains local and deterministic.
+ForgeIQ combines repository intelligence, deterministic code checks and evidence-validated AI review. The current implementation adds a real OpenAI-compatible model adapter, pull-request review automation, and a PostgreSQL-backed durable GitHub review queue. AI calls are explicitly opt-in; a normal review remains local and deterministic.
 
-## v0.2.1 — AI Model Integration & Review Intelligence
+## v0.2.4 — PostgreSQL Acceptance & Multi-worker Reliability
+
+**Implementation status:** complete; CI-verified on `main`.
+
+Build status: [v0.2.4 verification report](docs/BUILD-STATUS-0.2.4.md)
+
+The v0.2.4 implementation includes real PostgreSQL integration coverage for concurrent delivery deduplication, worker claims, lease recovery, fencing, same-head serialization, lease-loss cancellation, dead-letter replay and signed webhook orchestration. Production PostgreSQL rollout and live GitHub App publication remain deployment checks outside the repository CI suite.
+
+Use the opt-in [live GitHub App acceptance checklist](docs/LIVE-GITHUB-APP-ACCEPTANCE.md) and
+`pnpm test:live:github` runner for a disposable-repository acceptance test. The runner is disabled
+unless `FORGEIQ_LIVE_GITHUB_SMOKE=1` and requires an approved account and explicitly configured
+GitHub App credentials.
+
+See [Production PostgreSQL and Queue Operations](docs/PRODUCTION-OPERATIONS.md) for provisioning, pool sizing, migration, lease, retry, backup, retention and replay procedures.
+The deployable GitHub review worker is available as `apps/worker/Dockerfile` and `forgeiq-github-review-worker`
+in `render.yaml`. It continuously claims PostgreSQL queue jobs, extends lease heartbeats, processes reviews,
+and shuts down cleanly on `SIGINT` or `SIGTERM`. Configure the worker and webhook secret variables described
+in [Production PostgreSQL and Queue Operations](docs/PRODUCTION-OPERATIONS.md).
+
+## v0.2.1 — AI Model Integration & Review Intelligence (historical)
 
 Build status: [v0.2.1 verification report](docs/BUILD-STATUS-0.2.1.md) · [v0.2.0 historical report](docs/BUILD-STATUS-0.2.0.md)
 
 ### AI model integration
 
-- `OpenAICompatibleReviewProvider` calls an OpenAI Chat Completions-compatible endpoint using Node's native `fetch`; no vendor SDK dependency is required.
+- Provider-native adapters cover OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini `generateContent` using Node's native `fetch`; no vendor SDK dependency is required.
 - Uses Structured Outputs with a strict JSON Schema by default, with JSON mode available for compatible gateways that do not support schema-constrained output.
 - Supports custom API base URLs, configurable model names, request timeouts, bounded retries and output-token limits.
 - API keys are read from environment variables and are never accepted as CLI argument values or included in reports.
@@ -30,6 +49,7 @@ The reviewer can run five sequential specialist passes:
 
 - `ReviewModelRouter` can route specialist passes to different providers or models.
 - The default CLI makes up to five sequential model calls when `--ai` is enabled; `--max-model-calls` limits this number.
+- Every model request is bounded by an aggregate input budget: at most 20 changed files, 40 related-context entries and 400,000 source/context characters per request by default (`--max-ai-files`, `--max-ai-context-files`, `--max-ai-input-chars`). Excluded or truncated context is reported as a `[budget:*]` warning; deterministic rules and evidence validation still run against the full change set.
 - Findings are reconciled across passes. Duplicate evidence is merged while retaining the strongest severity and confidence.
 - Model output remains untrusted until the local validator verifies file membership, changed-line position, field limits, category/severity and exact source evidence.
 - Credentials and likely secret values are redacted from changed source and related context before external model submission. Static findings also mask credential evidence in reports.
@@ -46,12 +66,13 @@ The reviewer can run five sequential specialist passes:
 
 ### Repository and monorepo analysis
 
-- Scans TypeScript/JavaScript source files without running package scripts or build tools.
-- Parses imports, re-exports, symbols and source locations using the TypeScript Compiler API.
-- Resolves relative imports, TypeScript `paths` aliases and workspace package imports.
+- Scans TypeScript/JavaScript, Python, Rust and Go source files without running package scripts or build tools.
+- Parses imports, re-exports, symbols and source locations through a language-adapter contract; TypeScript/JavaScript uses the TypeScript Compiler API, while Python, Rust and Go use conservative line-oriented parsers.
+- Resolves relative imports, TypeScript `paths` aliases, workspace package imports, Python module paths (`.py`/`.pyi`, `__init__.py` packages, relative `from .. import x` forms), Rust module paths (`crate::`/`self::`/`super::`, `mod` declarations, `foo.rs`/`foo/mod.rs` layouts) and Go package paths (`./`/`../` specifiers and module paths declared by `go.mod`).
 - Understands common `package.json#exports` forms, including conditional exports and subpath wildcards.
 - Reads pnpm workspace patterns and npm/Yarn `workspaces` patterns.
 - Builds workspace dependency edges and records package ownership.
+- Reports language coverage explicitly: recognized source files without an analysis adapter are counted by extension in scan reports and warnings, never silently treated as analyzed.
 
 ### Persistent incremental indexing
 
@@ -83,7 +104,7 @@ pnpm install
 pnpm verify
 ```
 
-The repository should commit the generated `pnpm-lock.yaml` after installing dependencies. CI should use `pnpm install --frozen-lockfile`.
+The generated `pnpm-lock.yaml` is committed at the repository root. CI uses `pnpm install --frozen-lockfile`.
 
 ## First run
 
@@ -93,6 +114,9 @@ pnpm scan -- --repo ./examples/sample-repo --format markdown
 
 # Analyze a commit/branch range.
 pnpm analyze -- --repo . --base origin/main --head HEAD --format json --out ./repo-context.json
+
+# Summarize an LCOV or Istanbul coverage report.
+pnpm --filter @forgeiq/cli start -- coverage --coverage-report ./coverage/lcov.info
 
 # Deterministic review only (does not call a model).
 pnpm review -- --repo . --base origin/main --head HEAD --format markdown
@@ -114,7 +138,14 @@ pnpm review -- --repo . --ai --model "<your-model-id>" \
 pnpm review -- --repo . --ai --model "<your-model-id>" \
   --max-model-calls 2 \
   --input-cost-per-1m 2.00 --output-cost-per-1m 8.00
+
+# Evaluate an architecture policy document against the repository graph.
+pnpm scan -- --repo . --policy ./forgeiq.architecture-policy.json
 ```
+
+### Architecture policies
+
+`--policy <path>` accepts a version-1 JSON document evaluated deterministically against the indexed dependency graph on `scan`, `analyze` and `review`. Rule types: `forbidden-file-import` and `forbidden-package-dependency` (path/package glob pairs) and `dependency-cycle` (workspace packages by default, or file-level via `scope: "files"` with an optional path glob). Each policy has a stable ID, severity, and optional exemptions that require an `actor` and `reason` plus an optional `expires` date; expired exemptions report the violation again. Violations carry stable edge-based fingerprints and appear in a dedicated report section — they are repository-wide, not limited to changed files.
 
 Never pass API keys directly as CLI values or commit them. Use a secret manager or environment injection. When `--ai` is enabled, changed source and bounded related repository context are sent to the configured model endpoint after best-effort secret redaction. Review your organization's source-code disclosure policy before enabling external model calls.
 
@@ -130,11 +161,47 @@ Never pass API keys directly as CLI values or commit them. Use a secret manager 
 | `--timeout-ms <n>` | `45000` | Per-request timeout from 1,000 to 180,000 ms. |
 | `--max-retries <n>` | `2` | Retry limit from 0 to 5 for network errors and transient HTTP statuses. |
 | `--max-output-tokens <n>` | `2500` | Model output budget from 128 to 16,000 tokens; may also use `FORGEIQ_MAX_OUTPUT_TOKENS`. |
+| `--max-ai-files <n>` | `20` | Changed files sent per model request, 1–1,000; may also use `FORGEIQ_MAX_AI_FILES`. |
+| `--max-ai-context-files <n>` | `40` | Related-context entries across the review, 1–10,000; may also use `FORGEIQ_MAX_AI_CONTEXT_FILES`. |
+| `--max-ai-input-chars <n>` | `400000` | Aggregate source/context characters per request, 1–50,000,000; may also use `FORGEIQ_MAX_AI_INPUT_CHARS`. |
 | `--structured-output <mode>` | `json_schema` | `json_schema` or `json_object`. |
 | `--input-cost-per-1m <usd>` | none | Explicit input-token price per million tokens. |
 | `--output-cost-per-1m <usd>` | none | Explicit output-token price per million tokens; configure together with input price. |
 
 The OpenAI-compatible adapter uses the Chat Completions endpoint and supports strict JSON Schema output. Some compatible gateways expose only JSON mode; configure `--structured-output json_object` in the CLI if needed. The adapter is intentionally SDK-free so additional providers can be added behind `ReviewModelProvider`.
+
+## Live provider and review quality gates
+
+The opt-in live smoke test is separate from default CI and makes no model request unless explicitly enabled:
+
+```bash
+FORGEIQ_LIVE_SMOKE=1 \
+FORGEIQ_LIVE_ACCOUNT="<approved-account-name>" \
+FORGEIQ_MODEL="<explicit-model-id>" \
+FORGEIQ_LIVE_KEY_ENV="<secret-environment-variable-name>" \
+FORGEIQ_LIVE_FIXTURE="/outside/the/repository/redacted-fixture.json" \
+pnpm --filter @forgeiq/reviewer test:live
+```
+
+Set the selected key environment variable (for example `OPENAI_API_KEY`) in the shell or secret manager. The fixture is a local, redacted JSON file outside the repository. It must contain `{ "cases": [{ "id": "<unique-case-id>", "specialist": "security|correctness|reliability|performance|testing", "source": "<synthetic redacted source>", "expectedFindings": [...], "falsePositiveLabels": [...] }] }`. Live runs report precision, recall and false-positive counts per specialist, but never print API keys, provider responses, source text or fixture contents.
+
+To evaluate the checked-in golden corpus instead of an external fixture, set `FORGEIQ_LIVE_CORPUS=golden` and optionally `FORGEIQ_LIVE_CORPUS_SPLIT=heldout` (the default), `development`, or `all`; `FORGEIQ_LIVE_FIXTURE` is not required in this mode. The held-out split is the release-gate corpus and must not be used for prompt or provider tuning; the run prints `corpus=golden split=<split>` in its metadata line for the recorded report.
+
+Live release quality defaults to at least 80% precision and recall with no more than one false positive per specialist and in the aggregate. The gate fails unless the external fixture covers every specialist and all thresholds pass. Threshold overrides must be explicitly approved for a release and use `FORGEIQ_MIN_LIVE_PRECISION`, `FORGEIQ_MIN_LIVE_RECALL`, and `FORGEIQ_MAX_LIVE_FALSE_POSITIVES`.
+
+The human-reviewed repository corpus is exported by `@forgeiq/reviewer` as `GOLDEN_REVIEW_CORPUS` (205 synthetic redacted cases: 21 expected-positive and 20 negative/hard-negative per specialist, each tagged `development` or `heldout` via `selectGoldenReviewCorpus`). It is evaluated with `calculateQualityMetrics(corpus, reviewResults)` and rendered with `formatQualityReport(result)`, which reports per-specialist and aggregate case denominators alongside precision, recall and false-positive counts. Baseline-vs-candidate comparisons for model/provider/prompt changes are available through `compareQualityResults` and `formatQualityComparison`. Cases carry a `provenance` label; held-out cases must not be used for prompt or provider tuning. The corpus meets the 20/20 per-specialist target and still requires human reviewer sign-off and a recorded held-out live evaluation before hosted AI is enabled by default.
+
+Supported live surface:
+
+| Provider/API | API mode | Model | Limitation |
+|---|---|---|---|
+| OpenAI-compatible endpoints | Chat Completions | Explicit `FORGEIQ_MODEL` value | Strict JSON Schema preferred; not every gateway implements it |
+| OpenAI-compatible gateways | Chat Completions | Explicit gateway model ID | `json_object` mode is available; gateway-specific schema, role, token, timeout and refusal behavior may differ |
+| OpenAI Responses | Native Responses | Explicit `FORGEIQ_MODEL` value | Structured JSON mode depends on account/model support |
+| Anthropic | Messages | Explicit Claude model ID | JSON output is provider-prompted; verify refusal and response modes per account |
+| Gemini | `generateContent` | Explicit Gemini model ID | JSON Schema support depends on model/API gateway version |
+
+Live smoke tests require HTTPS endpoints; only `localhost`/loopback gateways may use HTTP. Supported adapters are OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini `generateContent`; provider-specific SDK adapters remain optional. Source disclosure to a live provider requires separate organizational approval.
 
 ## Programmatic usage
 
@@ -178,6 +245,7 @@ The `@forgeiq/github` package exports `verifyGitHubWebhookSignature`, `parseGitH
 ## Workspace packages
 
 - `@forgeiq/contracts` — shared versioned domain and telemetry contracts.
+- `@forgeiq/coverage` — LCOV/Istanbul parsing, coverage summaries and changed-line metrics.
 - `@forgeiq/git` — read-only local Git integration.
 - `@forgeiq/repository-intel` — scanner, AST indexer, module resolver, workspace graph, cache and context report.
 - `@forgeiq/github` — webhook and GitHub REST pull-request adapters, review publishing and the optional PostgreSQL durable queue.
@@ -194,7 +262,7 @@ The `@forgeiq/github` package exports `verifyGitHubWebhookSignature`, `parseGitH
 - Model findings are advisory and cannot apply patches, push branches, approve or merge pull requests.
 - A clean report does not prove that code is correct or secure.
 
-## v0.2.1 verification and limitations
+## v0.2.1 historical verification and limitations
 
 - [x] Native-fetch OpenAI-compatible Chat Completions adapter.
 - [x] Strict JSON Schema and optional JSON mode.
@@ -208,7 +276,7 @@ The `@forgeiq/github` package exports `verifyGitHubWebhookSignature`, `parseGitH
 - [x] End-to-end reviewer integration test using the actual adapter class and mocked HTTP transport.
 - [x] Configurable maximum output-token budget.
 - [ ] Live provider call with an explicitly configured account/model.
-- [ ] Labeled golden dataset and human-reviewed precision/recall gates.
+- [ ] Live provider verification for every approved account/model/gateway combination.
 - [ ] PR inline-comment publishing, CI status checks and hosted webhook worker.
 
 Verification: TypeScript project-reference build passed; all 51 automated tests passed; the full CLI completed a review against a local mock provider and emitted an evidence-validated AI finding with model telemetry. Provider tests use mocked transports; no live API key or paid model call was used in this build environment.

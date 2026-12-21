@@ -1,0 +1,208 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { CodeReviewResult } from "@forgeiq/contracts";
+import { Pool } from "pg";
+import { readGitChanges } from "@forgeiq/git";
+import {
+  EnvironmentSecretManager,
+  GITHUB_APP_SECRET_NAMES,
+  PostgresGitHubReviewQueue,
+  SecretManagerError,
+  createIsolatedGitHubPullRequestAnalyzer,
+  processGitHubPullRequestReviewJob,
+  runGitHubReviewWorkerOnce
+} from "@forgeiq/github";
+import { scanRepository } from "@forgeiq/repository-intel";
+import { reviewRepository } from "@forgeiq/reviewer";
+import type { ReviewModelProvider } from "@forgeiq/reviewer";
+import { createWorkerReviewProvider, loadWorkerAiReviewConfig, type WorkerAiReviewConfig } from "./ai-review.js";
+import { databaseSslConfiguration, loadWorkerConfig } from "./config.js";
+import { GitHubReviewWorkerLoop } from "./loop.js";
+
+async function applyMigrations(pool: Pool): Promise<void> {
+  const directory = process.env.FORGEIQ_MIGRATIONS_DIR?.trim()
+    ?? join(process.cwd(), "packages", "github", "migrations");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('forgeiq.github.queue.migrations'))");
+    const version = await client.query<{ server_version_num: string }>(
+      "SELECT current_setting('server_version_num') AS server_version_num"
+    );
+    const serverVersion = Number(version.rows[0]?.server_version_num);
+    if (!Number.isSafeInteger(serverVersion) || serverVersion < 160000) {
+      throw new Error("ForgeIQ PostgreSQL migrations require PostgreSQL 16 or newer.");
+    }
+    for (const fileName of [
+      "001_github_review_queue.sql",
+      "002_github_review_queue_fencing.sql",
+      "003_github_review_worker_heartbeats.sql"
+    ]) {
+      const sql = await readFile(join(directory, fileName), "utf8");
+      await client.query(sql);
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+let config;
+try {
+  config = loadWorkerConfig();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Invalid worker configuration.");
+  process.exit(1);
+}
+
+let aiReview: WorkerAiReviewConfig | undefined;
+try {
+  aiReview = loadWorkerAiReviewConfig();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Invalid worker AI review configuration.");
+  process.exit(1);
+}
+
+let appId: string;
+let privateKey: string;
+let reviewProvider: ReviewModelProvider | undefined;
+try {
+  const secretManager = new EnvironmentSecretManager({
+    audit: (name, operation) => {
+      if (operation !== "read") console.error(`Secret access ${operation}: ${name}.`);
+    }
+  });
+  appId = await secretManager.getSecret(GITHUB_APP_SECRET_NAMES.appId);
+  privateKey = await secretManager.getSecret(GITHUB_APP_SECRET_NAMES.privateKey);
+  if (aiReview) {
+    const apiKey = await secretManager.getSecret(aiReview.apiKeyEnv);
+    reviewProvider = createWorkerReviewProvider(aiReview, apiKey);
+  }
+} catch (error) {
+  if (error instanceof SecretManagerError) {
+    console.error(error.message);
+  } else {
+    console.error("Unable to load the GitHub App credentials or the configured AI review API key.");
+  }
+  process.exit(1);
+}
+
+if (!/^\d+$/.test(appId.trim())) {
+  console.error("FORGEIQ_GITHUB_APP_ID must be a numeric GitHub App ID.");
+  process.exit(1);
+}
+if (!/^[A-Za-z0-9-]{1,39}(?:\[bot\])?$/i.test(config.publisherLogin)) {
+  console.error("FORGEIQ_GITHUB_APP_PUBLISHER_LOGIN must be a valid GitHub login.");
+  process.exit(1);
+}
+
+const workerId = config.workerId || `forgeiq-worker-${randomUUID()}`;
+const pool = new Pool({
+  connectionString: config.databaseUrl,
+  ssl: databaseSslConfiguration(process.env),
+  max: config.postgresPoolMax,
+  idleTimeoutMillis: config.postgresIdleTimeoutMs,
+  connectionTimeoutMillis: config.postgresConnectionTimeoutMs,
+  options: `--statement_timeout=${config.postgresStatementTimeoutMs}`
+});
+
+await applyMigrations(pool);
+const queue = new PostgresGitHubReviewQueue(pool);
+const analyze = createIsolatedGitHubPullRequestAnalyzer({
+  ...(process.env.FORGEIQ_WORKER_CHECKOUT_DIR?.trim()
+    ? { parentDirectory: process.env.FORGEIQ_WORKER_CHECKOUT_DIR.trim() }
+    : {}),
+  timeoutMs: config.checkoutTimeoutMs,
+  analyzeCheckout: async ({ checkout }): Promise<CodeReviewResult> => {
+    const changes = await readGitChanges(checkout.root, {
+      base: checkout.baseSha,
+      head: checkout.headSha
+    });
+    const index = await scanRepository(changes.repositoryRoot, {
+      maxFiles: config.maxFiles,
+      cache: true
+    });
+    if (!aiReview || !reviewProvider) return reviewRepository(index, changes);
+    return reviewRepository(index, changes, {
+      provider: reviewProvider,
+      maxModelCalls: aiReview.maxModelCalls,
+      ...(aiReview.specialists ? { specialists: aiReview.specialists } : {}),
+      budget: aiReview.budget
+    });
+  }
+});
+
+const loop = new GitHubReviewWorkerLoop({
+  pollIntervalMs: config.pollIntervalMs,
+  onError: (error) => {
+    console.error(JSON.stringify({
+      event: "worker_loop_error",
+      workerId,
+      error: error instanceof Error ? error.name : "UnknownError"
+    }));
+  },
+  runOnce: () => runGitHubReviewWorkerOnce({
+    queue,
+    workerId,
+    leaseMs: config.leaseMs,
+    heartbeatIntervalMs: config.heartbeatIntervalMs,
+    retryDelayMs: config.retryDelayMs,
+    maxAttempts: config.maxAttempts,
+    claimOptions: {
+      leaseMs: config.leaseMs,
+      maxAttempts: config.maxAttempts
+    },
+    process: (job, context) => processGitHubPullRequestReviewJob({
+      job,
+      appId: appId.trim(),
+      privateKey: privateKey.trim(),
+      publisherLogin: config.publisherLogin,
+      maxFiles: config.maxFiles,
+      maxInlineComments: config.maxInlineComments,
+      ...(config.checkPolicy === undefined ? {} : { checkPolicy: config.checkPolicy }),
+      signal: context.signal,
+      assertLease: context.assertLease,
+      pool,
+      analyze
+    })
+  })
+});
+
+let shutdownPromise: Promise<void> | undefined;
+async function shutdown(signal: string): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = (async () => {
+    console.log(JSON.stringify({ event: "worker_shutdown_started", signal, workerId }));
+    loop.stop();
+    await loop.waitForIdle();
+    await pool.end();
+    console.log(JSON.stringify({ event: "worker_shutdown_complete", signal, workerId }));
+  })();
+  await shutdownPromise;
+  process.exit(0);
+}
+
+process.once("SIGINT", () => void shutdown("SIGINT"));
+process.once("SIGTERM", () => void shutdown("SIGTERM"));
+
+console.log(JSON.stringify({
+  event: "worker_started",
+  workerId,
+  leaseMs: config.leaseMs,
+  heartbeatIntervalMs: config.heartbeatIntervalMs,
+  pollIntervalMs: config.pollIntervalMs,
+  aiReview: aiReview
+    ? { enabled: true, provider: aiReview.provider, model: aiReview.model, specialists: aiReview.specialists ?? "all" }
+    : { enabled: false },
+  checkPolicy: config.checkPolicy
+    ? {
+        mode: config.checkPolicy.mode ?? "advisory",
+        blockingSeverityThreshold: config.checkPolicy.blockingSeverityThreshold ?? null
+      }
+    : "disabled"
+}));
+await loop.run();

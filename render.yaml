@@ -1,0 +1,82 @@
+services:
+  - type: web
+    name: forgeiq-github-webhook
+    runtime: docker
+    dockerfilePath: ./apps/webhook/Dockerfile
+    healthCheckPath: /readyz
+    plan: starter
+    envVars:
+      - key: FORGEIQ_POSTGRES_URL
+        fromDatabase:
+          name: forgeiq-postgres
+          property: connectionString
+      - key: FORGEIQ_GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: FORGEIQ_GITHUB_APP_ID
+        sync: false
+      - key: FORGEIQ_GITHUB_APP_PRIVATE_KEY
+        sync: false
+      - key: FORGEIQ_METRICS_BEARER_TOKEN
+        sync: false
+      - key: FORGEIQ_POSTGRES_POOL_MAX
+        value: 10
+      - key: FORGEIQ_POSTGRES_IDLE_TIMEOUT_MS
+        value: 30000
+      - key: FORGEIQ_POSTGRES_CONNECTION_TIMEOUT_MS
+        value: 10000
+      - key: FORGEIQ_POSTGRES_STATEMENT_TIMEOUT_MS
+        value: 30000
+      - key: FORGEIQ_POSTGRES_SSL
+        value: require
+  - type: worker
+    name: forgeiq-github-review-worker
+    runtime: docker
+    dockerfilePath: ./apps/worker/Dockerfile
+    plan: starter
+    envVars:
+      - key: FORGEIQ_POSTGRES_URL
+        fromDatabase:
+          name: forgeiq-postgres
+          property: connectionString
+      - key: FORGEIQ_GITHUB_APP_ID
+        sync: false
+      - key: FORGEIQ_GITHUB_APP_PRIVATE_KEY
+        sync: false
+      - key: FORGEIQ_GITHUB_APP_PUBLISHER_LOGIN
+        sync: false
+      - key: FORGEIQ_WORKER_LEASE_MS
+        value: 120000
+      - key: FORGEIQ_WORKER_HEARTBEAT_MS
+        value: 40000
+      - key: FORGEIQ_WORKER_POLL_INTERVAL_MS
+        value: 1000
+      - key: FORGEIQ_WORKER_RETRY_DELAY_MS
+        value: 5000
+      - key: FORGEIQ_WORKER_MAX_ATTEMPTS
+        value: 5
+      - key: FORGEIQ_WORKER_MAX_FILES
+        value: 10000
+      - key: FORGEIQ_WORKER_MAX_INLINE_COMMENTS
+        value: 50
+      - key: FORGEIQ_WORKER_CHECKOUT_TIMEOUT_MS
+        value: 120000
+      - key: FORGEIQ_WORKER_CHECK_POLICY
+        sync: false
+      - key: FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY
+        sync: false
+      - key: FORGEIQ_POSTGRES_POOL_MAX
+        value: 10
+      - key: FORGEIQ_POSTGRES_IDLE_TIMEOUT_MS
+        value: 30000
+      - key: FORGEIQ_POSTGRES_CONNECTION_TIMEOUT_MS
+        value: 10000
+      - key: FORGEIQ_POSTGRES_STATEMENT_TIMEOUT_MS
+        value: 30000
+      - key: FORGEIQ_POSTGRES_SSL
+        value: require
+
+databases:
+  - name: forgeiq-postgres
+    databaseName: forgeiq
+    user: forgeiq
+    plan: basic-1gb

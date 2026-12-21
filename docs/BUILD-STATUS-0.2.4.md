@@ -1,7 +1,8 @@
 # ForgeIQ v0.2.4 — PostgreSQL Acceptance & Multi-worker Reliability
 
-**Status:** implementation in progress  
-**Branch:** `feat/v0.2.4-postgres-queue-acceptance`
+**Status:** implementation complete; CI-verified release candidate
+**Branch:** `main`
+**Latest verified CI:** GitHub Actions run [50622172636](https://github.com/khulnasoft-bot/forgeiq/actions/runs/50622172636), passed on 2026-12-20
 
 ## Scope
 
@@ -27,12 +28,15 @@ Validate the v0.2.3 durable queue against a real PostgreSQL server and exercise 
 
 ## Verification gates
 
-- [ ] GitHub Actions PostgreSQL 16 integration suite passes (eleven integration scenarios).
-- [ ] Full workspace typecheck, test and build passes.
-- [ ] No skipped PostgreSQL tests in CI.
-- [ ] Repeat concurrency suite to check for intermittent duplicate claims.
-- [ ] Validate the same migration and adapter against the production PostgreSQL major version.
-- [ ] Perform a disposable GitHub App integration test with a human-reviewed PR.
+- [x] GitHub Actions PostgreSQL 16 and 17 integration suites pass (eleven integration scenarios).
+- [x] The PostgreSQL acceptance suite runs ten repeated times on each supported major version.
+- [x] Full workspace typecheck, test and build passes.
+- [x] No skipped PostgreSQL tests in CI.
+- [x] Concurrent delivery, claim, fencing and same-head serialization behavior is repeated to check for intermittent duplicate claims or publications.
+- [x] The migrations and structural `PgPoolLike` adapter are exercised against PostgreSQL 16 and 17.
+- [ ] **Blocked:** Perform a disposable GitHub App integration test with a human-reviewed PR.
+  Approval is unavailable in this repository environment: no approved disposable repository,
+  installed App credentials, deployed webhook receiver or human reviewer evidence was supplied.
 
 ## Boundary
 

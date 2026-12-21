@@ -1,6 +1,7 @@
 import path from "node:path";
 import ts from "typescript";
 import type { WorkspacePackage } from "@forgeiq/contracts";
+import type { LanguageAdapterRegistry } from "./languages/adapter.js";
 import type { TsConfigContext } from "./project-config.js";
 
 const EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
@@ -212,6 +213,8 @@ export function createDependencyGraph(
     root: string;
     tsconfigs: TsConfigContext[];
     workspaces: WorkspacePackage[];
+    /** Optional language adapters that resolve imports the TypeScript resolver cannot. */
+    adapters?: LanguageAdapterRegistry;
   }
 ): DependencyGraph {
   const knownFiles = new Set(files.map((file) => file.path));
@@ -220,10 +223,20 @@ export function createDependencyGraph(
 
   for (const file of files) {
     const resolved = new Set<string>();
+    const adapter = options?.adapters?.adapterForPath(file.path) ?? null;
     for (const specifier of file.imports) {
-      const target = options
-        ? resolveModuleImport(file.path, specifier, { ...options, knownFiles })
-        : resolveRelativeImport(file.path, specifier, knownFiles);
+      const adapterTarget = adapter?.resolveLocalImport?.(file.path, specifier, {
+        root: options?.root ?? "",
+        knownFiles
+      });
+      const target = adapterTarget ?? (options
+        ? resolveModuleImport(file.path, specifier, {
+            root: options.root,
+            tsconfigs: options.tsconfigs,
+            workspaces: options.workspaces,
+            knownFiles
+          })
+        : resolveRelativeImport(file.path, specifier, knownFiles));
       if (target) {
         resolved.add(target);
         const importers = reverse.get(target) ?? new Set<string>();

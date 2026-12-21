@@ -1,6 +1,6 @@
 {
   "name": "forgeiq",
-  "version": "0.2.1",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.27.0",
@@ -15,7 +15,9 @@
     "analyze": "pnpm --filter @forgeiq/cli start -- analyze",
     "scan": "pnpm --filter @forgeiq/cli start -- scan",
     "github-pr": "pnpm --filter @forgeiq/cli start -- github-pr",
-    "review": "pnpm --filter @forgeiq/cli start -- review"
+    "review": "pnpm --filter @forgeiq/cli start -- review",
+    "test:live:github": "pnpm --filter @forgeiq/github test:live:github",
+    "db:migrate": "./scripts/migrate-postgres.sh"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
