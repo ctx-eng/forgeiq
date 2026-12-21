@@ -38,9 +38,30 @@ export function renderSecuritySyncMarkdown(report: SecuritySyncReport): string {
     "",
     "## Severity summary",
     "",
+    `- Total findings: ${report.summary.total}`,
     ...SEVERITY_ORDER.filter((severity) => counts[severity] > 0)
       .map((severity) => `- ${severity}: ${counts[severity]}`)
   );
+  const categories = Object.entries(report.summary.byCategory).sort((a, b) => b[1] - a[1]);
+  if (categories.length > 0) {
+    lines.push("", "### By category", "");
+    for (const [category, count] of categories) lines.push(`- ${category}: ${count}`);
+  }
+  const providers = Object.entries(report.summary.byProvider).sort((a, b) => b[1] - a[1]);
+  if (providers.length > 0) {
+    lines.push("", "### By provider", "");
+    for (const [provider, count] of providers) lines.push(`- ${provider}: ${count}`);
+  }
+  if (report.gate) {
+    lines.push(
+      "",
+      "## Policy gate",
+      "",
+      `- Threshold: ${report.gate.minSeverity} or higher`,
+      `- Open violations: ${report.gate.openViolations}`,
+      `- Result: ${report.gate.passed ? "PASSED" : "FAILED"}`
+    );
+  }
 
   const actionable = report.findings.filter(
     (finding) => finding.status === "open" || finding.status === "triaged"

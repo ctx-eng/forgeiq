@@ -1,5 +1,7 @@
 import type { ReviewSeverity } from "@forgeiq/contracts";
 
+export type { ReviewSeverity };
+
 export type SecurityFindingCategory =
   | "malware"
   | "dependency"
@@ -81,6 +83,24 @@ export interface SecurityProviderSyncResult {
   error?: string;
 }
 
+export interface SecurityFindingsSummary {
+  total: number;
+  byCategory: Record<string, number>;
+  bySeverity: Record<string, number>;
+  byStatus: Record<string, number>;
+  byProvider: Record<string, number>;
+}
+
+export interface SecurityGateResult {
+  /** Minimum severity treated as a gate violation. */
+  minSeverity: ReviewSeverity;
+  /** Findings at or above threshold that are not resolved/dismissed. */
+  openViolations: number;
+  /** Fingerprints of violating findings (capped for report size). */
+  violatingFingerprints: string[];
+  passed: boolean;
+}
+
 export interface SecuritySyncReport {
   schemaVersion: "0.1.0";
   generatedAt: string;
@@ -90,4 +110,7 @@ export interface SecuritySyncReport {
   findings: SecurityFinding[];
   /** Stored findings for the repository that were not returned by any provider this sync. */
   stale: StaleSecurityFinding[];
+  summary: SecurityFindingsSummary;
+  /** Present when a severity policy gate was configured. */
+  gate?: SecurityGateResult;
 }

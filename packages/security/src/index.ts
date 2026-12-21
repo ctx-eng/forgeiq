@@ -6,6 +6,8 @@ export type {
   SecurityFindingLocation,
   SecurityFindingSource,
   SecurityFindingStatus,
+  SecurityFindingsSummary,
+  SecurityGateResult,
   SecurityProviderSyncResult,
   SecuritySyncReport,
   StaleSecurityFinding
@@ -39,6 +41,12 @@ export { syncRepositorySecurityAlerts } from "./sync.js";
 export type { SyncRepositorySecurityAlertsOptions } from "./sync.js";
 
 export { parseSarifFindings, readSarifDocument } from "./sarif.js";
+
+export { eslintJsonAdapter, ingestScannerReportFiles } from "./scanners.js";
+export type { QualityScannerAdapter } from "./scanners.js";
+
+export { buildCycloneDxSbom } from "./sbom.js";
+export type { CycloneDxSbom } from "./sbom.js";
 
 export {
   BlocklistMalwareProvider,

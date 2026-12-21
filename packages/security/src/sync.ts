@@ -12,12 +12,16 @@ import {
   type MalwareBlocklistEntry,
   type MalwareIntelligenceProvider
 } from "./malware.js";
+import { ingestScannerReportFiles, type QualityScannerAdapter } from "./scanners.js";
 import { parseSarifFindings } from "./sarif.js";
 import type { SecurityFindingsStore } from "./store.js";
+import type { ReviewSeverity } from "@forgeiq/contracts";
 import type {
   SecurityAlertProvider,
   SecurityFinding,
   SecurityFindingStatus,
+  SecurityFindingsSummary,
+  SecurityGateResult,
   SecurityProviderSyncResult,
   SecuritySyncReport,
   StaleSecurityFinding
@@ -54,6 +58,10 @@ export interface SyncRepositorySecurityAlertsOptions
     providers?: MalwareIntelligenceProvider[];
     blocklist?: MalwareBlocklistEntry[];
   };
+  /** Scanner adapter report files (e.g. ESLint JSON output) to ingest. */
+  scannerReports?: Array<{ adapter: QualityScannerAdapter; files: string[] }>;
+  /** Optional severity policy gate; open findings at/above it fail the gate. */
+  gate?: ReviewSeverity;
 }
 
 function stableStringify(value: unknown): string {
@@ -225,7 +233,9 @@ export async function syncRepositorySecurityAlerts(
   options: SyncRepositorySecurityAlertsOptions
 ): Promise<SecuritySyncReport> {
   const providers = options.providers ?? ["dependabot", "code-scanning", "secret-scanning"];
-  const hasLocalWork = (options.sarifFiles?.length ?? 0) > 0 || options.malwareScan !== undefined;
+  const hasLocalWork = (options.sarifFiles?.length ?? 0) > 0
+    || options.malwareScan !== undefined
+    || (options.scannerReports?.length ?? 0) > 0;
   if (providers.length === 0 && !hasLocalWork) {
     throw new Error("At least one security alert provider or local ingestion source is required.");
   }
@@ -273,6 +283,22 @@ export async function syncRepositorySecurityAlerts(
   if (options.malwareScan !== undefined) {
     await runStep("malware", () => runMalwareScan(options, repository, seen));
   }
+  for (const report of options.scannerReports ?? []) {
+    await runStep(report.adapter.name, async () => {
+      const result: SecurityProviderSyncResult = {
+        provider: report.adapter.name,
+        fetched: 0,
+        created: 0,
+        updated: 0,
+        unchanged: 0
+      };
+      const findings = await ingestScannerReportFiles(report.adapter, report.files, {
+        repository,
+        ...(options.now ? { now: options.now } : {})
+      });
+      return { result, findings: await ingestFindings(options.store, findings, result, seen) };
+    });
+  }
 
   if (attempted > 0 && failed === attempted) {
     throw new Error(`All security providers failed to sync: ${errors.join("; ")}`);
@@ -288,12 +314,57 @@ export async function syncRepositorySecurityAlerts(
       lastSeenAt: finding.lastSeenAt
     }));
 
+  const summary = summarizeFindings(mergedFindings);
+  const gate = options.gate !== undefined ? evaluateGate(mergedFindings, options.gate) : undefined;
+
   return {
     schemaVersion: "0.1.0",
     generatedAt: syncStartedAt,
     repository,
     providers: providerResults,
     findings: mergedFindings,
-    stale
+    stale,
+    summary,
+    ...(gate ? { gate } : {})
+  };
+}
+
+const SEVERITY_RANK: Record<ReviewSeverity, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  info: 0
+};
+
+const CLOSED_STATUSES: ReadonlySet<SecurityFindingStatus> = new Set(["resolved", "dismissed"]);
+
+function summarizeFindings(findings: SecurityFinding[]): SecurityFindingsSummary {
+  const summary: SecurityFindingsSummary = {
+    total: findings.length,
+    byCategory: {},
+    bySeverity: {},
+    byStatus: {},
+    byProvider: {}
+  };
+  for (const finding of findings) {
+    summary.byCategory[finding.category] = (summary.byCategory[finding.category] ?? 0) + 1;
+    summary.bySeverity[finding.severity] = (summary.bySeverity[finding.severity] ?? 0) + 1;
+    summary.byStatus[finding.status] = (summary.byStatus[finding.status] ?? 0) + 1;
+    summary.byProvider[finding.source.provider] = (summary.byProvider[finding.source.provider] ?? 0) + 1;
+  }
+  return summary;
+}
+
+function evaluateGate(findings: SecurityFinding[], minSeverity: ReviewSeverity): SecurityGateResult {
+  const threshold = SEVERITY_RANK[minSeverity];
+  const violating = findings.filter(
+    (finding) => SEVERITY_RANK[finding.severity] >= threshold && !CLOSED_STATUSES.has(finding.status)
+  );
+  return {
+    minSeverity,
+    openViolations: violating.length,
+    violatingFingerprints: violating.slice(0, 100).map((finding) => finding.fingerprint),
+    passed: violating.length === 0
   };
 }

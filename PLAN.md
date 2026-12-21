@@ -46,15 +46,18 @@ Delivered so far:
 - [x] SEC-009 `BlocklistMalwareProvider` + npm manifest inventory (`malware.ts`, node_modules/dist skipped)
 - [x] Local ingestion wired into `security-sync`: `--sarif <files>`, `--malware [--blocklist <json>]`, `--providers none` for local-only runs
 - [x] Human `dismissed` status is now sticky across syncs
+- [x] SEC-010 CycloneDX 1.5 SBOM export (`sbom.ts`, `--sbom <path>`; declared ranges, not resolved versions)
+- [x] QLT-002 `QualityScannerAdapter` contract + ESLint JSON adapter (`scanners.ts`, `--eslint <files>`)
+- [x] QLT-003 Findings summary metrics (by category/severity/status/provider) in every sync report
+- [x] QLT-004 Severity policy gate (`--gate-severity <sev>`, exit code 1 on open violations)
 
 Remaining:
 
-- [ ] SEC-010 SBOM / dependency inventory integration (CycloneDX/SPDX export of collected inventory)
+- [ ] Lockfile-aware SBOM (resolved versions from pnpm/npm/yarn locks)
+- [ ] Additional scanner adapters (Ruff, Clippy, go vet, Semgrep)
 - [ ] External malware/threat-intel feed providers (OSV malware records, registry advisories) — interface ready, feeds not integrated
+- [ ] Quality metrics trend reporting across syncs (history/delta, not just per-run summary)
 - [ ] QLT-001 Audit existing deterministic quality rules — **done**: `reviewer/src/rules.ts` has 9 TS-compiler-API rules (5 security, 1 reliability, 2 maintainability, 1 correctness); no ESLint/Ruff/Clippy adapters, no duplication/dead-code/complexity metrics
-- [ ] QLT-002 Scanner adapter contracts (ESLint, Ruff, Clippy, …)
-- [ ] QLT-003 Quality metrics and trend reporting
-- [ ] QLT-004 Security and quality policy gates
 
 **Exit criteria:** reproducible security and quality findings with source evidence.
 

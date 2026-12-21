@@ -259,4 +259,27 @@ describe("syncRepositorySecurityAlerts", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("evaluates the severity policy gate and summarizes findings", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const { fetch } = routerFetch({
+      dependabot: [[dependabotPayload(1), dependabotPayload(2, "fixed")]],
+      "code-scanning": [[]]
+    });
+    const report = await syncRepositorySecurityAlerts({
+      owner: "o",
+      repository: "r",
+      token: "t",
+      fetch,
+      store,
+      providers: ["dependabot"],
+      gate: "high",
+      now: NOW
+    });
+    assert.equal(report.summary.total, 2);
+    assert.equal(report.summary.byProvider["github:dependabot"], 2);
+    assert.equal(report.gate?.passed, false);
+    assert.equal(report.gate?.openViolations, 1);
+    assert.equal(report.gate?.violatingFingerprints.length, 1);
+  });
 });
