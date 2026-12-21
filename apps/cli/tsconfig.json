@@ -23,6 +23,12 @@
     },
     {
       "path": "../../packages/reviewer"
+    },
+    {
+      "path": "../../packages/remediation"
+    },
+    {
+      "path": "../../packages/security"
     }
   ],
   "include": [

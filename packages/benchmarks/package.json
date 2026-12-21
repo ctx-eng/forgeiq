@@ -1,0 +1,15 @@
+{
+  "name": "@forgeiq/benchmarks",
+  "version": "0.2.4",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false",
+    "bench": "node dist/bench.js"
+  },
+  "dependencies": {
+    "@forgeiq/remediation": "workspace:*",
+    "@forgeiq/security": "workspace:*"
+  }
+}

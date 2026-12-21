@@ -7,8 +7,10 @@
     "@forgeiq/contracts": "workspace:*",
     "@forgeiq/git": "workspace:*",
     "@forgeiq/github": "workspace:*",
+    "@forgeiq/remediation": "workspace:*",
     "@forgeiq/repository-intel": "workspace:*",
     "@forgeiq/reviewer": "workspace:*",
+    "@forgeiq/security": "workspace:*",
     "pg": "^8.16.3"
   },
   "devDependencies": {
