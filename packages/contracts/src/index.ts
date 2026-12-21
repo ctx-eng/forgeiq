@@ -1,6 +1,6 @@
 export const CONTRACTS_VERSION = "0.2.4" as const;
 
-export type SourceLanguage = "typescript" | "tsx" | "javascript" | "jsx" | "unknown";
+export type SourceLanguage = "typescript" | "tsx" | "javascript" | "jsx" | "python" | "unknown";
 export type GitChangeStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "unknown";
 export type SymbolKind = "function" | "class" | "interface" | "type" | "enum" | "variable" | "method";
 export type OutputFormat = "markdown" | "json";
@@ -66,6 +66,17 @@ export interface ProjectMetadata {
   indexedAt: string;
 }
 
+export interface RepositoryLanguageCoverage {
+  /** Indexed file counts grouped by language. */
+  supported: Record<string, number>;
+  /** Recognized source files without an analysis adapter, grouped by file extension. */
+  unsupported: Record<string, number>;
+  /** Recognized source files skipped for exceeding the configured size limit. */
+  oversizedSkipped: number;
+  /** The walk reached the configured file limit, so coverage may be incomplete. */
+  fileLimitReached: boolean;
+}
+
 export interface RepositoryIndex {
   schemaVersion: "0.1.1";
   root: string;
@@ -76,6 +87,7 @@ export interface RepositoryIndex {
   cache: IndexCacheStats;
   files: IndexedSourceFile[];
   dependencyEdges: Array<{ from: string; to: string }>;
+  languageCoverage: RepositoryLanguageCoverage;
 }
 
 export interface ChangedLineRange {
@@ -156,6 +168,8 @@ export interface RepositoryContextReport {
   tsconfigFiles: string[];
   changedFiles: FileContext[];
   impactedFiles: Array<{ path: string; changedDependencies: string[] }>;
+  languageCoverage?: RepositoryLanguageCoverage;
+  policyEvaluation?: ArchitecturePolicyEvaluation;
   warnings: string[];
   inventory: Array<{
     path: string;
@@ -304,6 +318,67 @@ export interface ReviewFinding {
   source: ReviewFindingSource;
 }
 
+export type ArchitecturePolicyRuleType = "forbidden-file-import" | "forbidden-package-dependency" | "dependency-cycle";
+
+export type ArchitecturePolicyRule =
+  | { type: "forbidden-file-import"; from: string; to: string }
+  | { type: "forbidden-package-dependency"; from: string; to: string }
+  | { type: "dependency-cycle"; scope?: "packages" | "files"; path?: string };
+
+export interface ArchitecturePolicyExemption {
+  /** Exact `"from->to"` edge the exemption applies to. */
+  edge?: string;
+  /** Path glob the exemption applies to (file-level violations). */
+  path?: string;
+  actor: string;
+  reason: string;
+  /** ISO-8601 date/datetime after which the exemption no longer applies. */
+  expires?: string;
+}
+
+export interface ArchitecturePolicy {
+  id: string;
+  title?: string;
+  severity: ReviewSeverity;
+  description?: string;
+  rule: ArchitecturePolicyRule;
+  exemptions?: ArchitecturePolicyExemption[];
+}
+
+export interface ArchitecturePolicyDocument {
+  version: 1;
+  policies: ArchitecturePolicy[];
+}
+
+export interface PolicySuppression {
+  policyId: string;
+  fingerprint: string;
+  actor: string;
+  reason: string;
+  expires: string | null;
+}
+
+export interface PolicyViolation {
+  id: string;
+  fingerprint: string;
+  policyId: string;
+  ruleType: ArchitecturePolicyRuleType;
+  title: string;
+  message: string;
+  severity: ReviewSeverity;
+  /** File path for file-level violations; package name for package-level violations. */
+  path: string;
+  evidence: string;
+  recommendation: string;
+}
+
+export interface ArchitecturePolicyEvaluation {
+  evaluatedPolicies: number;
+  violations: PolicyViolation[];
+  suppressed: PolicySuppression[];
+  warnings: string[];
+}
+
 export interface ReviewSeverityCounts {
   critical: number;
   high: number;
@@ -357,5 +432,6 @@ export interface CodeReviewResult {
   };
   findings: ReviewFinding[];
   modelUsage: ReviewModelUsageSummary | null;
+  policyEvaluation?: ArchitecturePolicyEvaluation;
   warnings: string[];
 }

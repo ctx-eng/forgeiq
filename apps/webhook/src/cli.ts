@@ -90,6 +90,10 @@ const maxBodyBytes = Number(process.env.FORGEIQ_WEBHOOK_MAX_BODY_BYTES ?? "10485
 if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > 10_485_760) {
   throw new Error("FORGEIQ_WEBHOOK_MAX_BODY_BYTES must be between 1 and 10485760.");
 }
+const metricsBearerToken = requiredEnvironment("FORGEIQ_METRICS_BEARER_TOKEN");
+if (metricsBearerToken.length > 4096) {
+  throw new Error("FORGEIQ_METRICS_BEARER_TOKEN must not exceed 4096 characters.");
+}
 
 const pool = new Pool({
   connectionString: databaseUrl,
@@ -104,7 +108,8 @@ const queue = new PostgresGitHubReviewQueue(pool);
 const handler = createWebhookRequestHandler({
   webhookSecret,
   queue,
-  maxBodyBytes
+  maxBodyBytes,
+  metricsBearerToken
 });
 
 const tlsCertificate = process.env.FORGEIQ_TLS_CERT_PATH?.trim();

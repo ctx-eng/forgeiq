@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import {
   acceptGitHubPullRequestWebhook,
   GitHubWebhookIntakeError,
@@ -28,6 +29,7 @@ export interface CreateWebhookServerOptions {
   queue: WebhookQueue;
   maxBodyBytes?: number;
   observer?: GitHubReviewObserver;
+  metricsBearerToken?: string;
 }
 
 const OBSERVATION_TYPES = [
@@ -41,21 +43,17 @@ const OUTCOMES = new Set([
   "published_freshness_unknown", "closed", "draft"
 ]);
 
-function prometheus(value: string): string {
-  return value.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\"", "\\\"");
-}
-
 export class WebhookMetrics {
   private readonly counts = new Map<string, number>();
-  private readonly workerHeartbeats = new Map<string, number>();
   private readonly reviewOutcomes = new Map<string, number>();
+  private latestWorkerHeartbeatTimestamp: number | undefined;
 
   observe(observation: GitHubReviewObservation): void {
     if ((OBSERVATION_TYPES as readonly string[]).includes(observation.type)) {
       this.counts.set(observation.type, (this.counts.get(observation.type) ?? 0) + 1);
     }
     if (observation.type === "worker_heartbeat" && observation.workerId) {
-      this.workerHeartbeats.set(observation.workerId, Date.now() / 1000);
+      this.latestWorkerHeartbeatTimestamp = Date.now() / 1000;
     }
     if (observation.type === "review_outcome" && observation.outcome && OUTCOMES.has(observation.outcome)) {
       this.reviewOutcomes.set(observation.outcome, (this.reviewOutcomes.get(observation.outcome) ?? 0) + 1);
@@ -83,11 +81,7 @@ export class WebhookMetrics {
     }
     lines.push("# HELP forgeiq_worker_last_heartbeat_timestamp_seconds Last worker heartbeat observed by this process.");
     lines.push("# TYPE forgeiq_worker_last_heartbeat_timestamp_seconds gauge");
-    for (const [workerId, timestamp] of this.workerHeartbeats) {
-      if (/^[A-Za-z0-9._:-]{1,128}$/.test(workerId)) {
-        lines.push(`forgeiq_worker_last_heartbeat_timestamp_seconds{worker_id="${prometheus(workerId)}"} ${timestamp}`);
-      }
-    }
+    lines.push(`forgeiq_worker_last_heartbeat_timestamp_seconds ${this.latestWorkerHeartbeatTimestamp ?? 0}`);
     lines.push(
       "# HELP forgeiq_database_ready Whether the webhook host can read PostgreSQL queue state.",
       "# TYPE forgeiq_database_ready gauge",
@@ -132,6 +126,16 @@ function sendJson(response: ServerResponse, status: number, body: unknown, extra
     ...extraHeaders
   });
   response.end(payload);
+}
+
+function authorizedBearerToken(request: IncomingMessage, expectedToken: string | undefined): boolean {
+  if (!expectedToken) return false;
+  const authorization = header(request, "authorization");
+  if (!authorization?.startsWith("Bearer ")) return false;
+  const supplied = authorization.slice("Bearer ".length);
+  const expected = Buffer.from(expectedToken, "utf8");
+  const actual = Buffer.from(supplied, "utf8");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 async function readRawBody(request: IncomingMessage, maxBodyBytes: number): Promise<Buffer | null> {
@@ -207,6 +211,12 @@ export function createWebhookRequestHandler(options: CreateWebhookServerOptions)
       }
 
       if (request.method === "GET" && request.url === "/metrics") {
+        if (!authorizedBearerToken(request, options.metricsBearerToken)) {
+          sendJson(response, 401, { status: "unauthorized" }, {
+            "www-authenticate": 'Bearer realm="forgeiq-metrics"'
+          });
+          return;
+        }
         try {
           const snapshot = options.queue.getOperationalSnapshot
             ? await options.queue.getOperationalSnapshot()

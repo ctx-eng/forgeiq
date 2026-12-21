@@ -173,6 +173,46 @@ test("runs specialist passes sequentially, reconciles duplicates and aggregates 
   } finally { await cleanup(); }
 });
 
+test("aggregate input budget bounds model context and emits structured warnings", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "forgeiq-budget-"));
+  try {
+    await mkdir(path.join(root, "src"), { recursive: true });
+    await writeFile(path.join(root, "package.json"), JSON.stringify({ name: "budget-fixture", version: "1.0.0" }));
+    const files: GitChangeSet["files"] = [];
+    for (let index = 0; index < 6; index += 1) {
+      const filePath = `src/file-${index}.ts`;
+      await writeFile(path.join(root, filePath), `export const value${index} = ${index};\n`.repeat(200));
+      files.push({ path: filePath, status: "modified", additions: 1, deletions: 0, changedRanges: [{ start: 1, end: 1 }] });
+    }
+    const index = await scanRepository(root, { cache: false });
+    const changes: GitChangeSet = { repositoryRoot: root, base: null, head: null, files };
+    let observedFileCount = 0;
+    let observedCharacters = 0;
+    const result = await reviewRepository(index, changes, {
+      maxModelCalls: 1,
+      specialists: ["correctness"],
+      budget: { maxChangedFiles: 2, maxRelatedContextFiles: 5, maxInputCharacters: 50_000 },
+      provider: {
+        name: "mock-budget",
+        review: async (input) => {
+          observedFileCount = input.changedFiles.length;
+          observedCharacters = input.changedFiles.reduce(
+            (total, file) => total + file.source.length + file.relatedContext.reduce((sum, entry) => sum + entry.source.length, 0),
+            0
+          );
+          return { provider: "mock", model: "m", findings: { findings: [] } };
+        }
+      }
+    });
+    assert.equal(observedFileCount, 2);
+    assert.ok(observedCharacters <= 50_000);
+    assert.ok(result.warnings.some((warning) => warning.includes("[budget:max-changed-files/max-input-characters]")));
+    assert.equal(result.summary.filesReviewed, 6);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("does not estimate total model cost when pricing is absent", async () => {
   const source = "export const value = 1;\n";
   const { root, cleanup } = await fixture(source);

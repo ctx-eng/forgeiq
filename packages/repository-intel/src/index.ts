@@ -10,3 +10,17 @@ export {
 export { discoverProjectConfiguration } from "./project-config.js";
 export { getIndexCachePath } from "./index-cache.js";
 export { findRelatedTests } from "./test-mapper.js";
+export {
+  LanguageAdapterRegistry,
+  defaultLanguageAdapters,
+  defaultLanguageAdapterRegistry,
+  pythonAdapter,
+  typescriptAdapter
+} from "./languages/index.js";
+export type { LanguageAdapter, LanguageIndexInput, LanguageResolutionContext } from "./languages/index.js";
+export {
+  evaluateArchitecturePolicies,
+  globMatch,
+  parseArchitecturePolicyDocument,
+  readArchitecturePolicyDocument
+} from "./policies/index.js";

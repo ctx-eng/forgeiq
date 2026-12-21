@@ -182,7 +182,7 @@ The receiver applies the queue and worker-heartbeat migrations at startup, reads
 - `POST /webhooks/github` for GitHub pull-request deliveries.
 - `GET /healthz` for platform health checks.
 - `GET /readyz` for PostgreSQL readiness checks.
-- `GET /metrics` for Prometheus queue, worker and webhook lifecycle metrics.
+- `GET /metrics` for bearer-authenticated Prometheus queue, worker and webhook lifecycle metrics.
 - `202` for queued and duplicate deliveries.
 - `400` for malformed payloads.
 - `401` for invalid signatures.

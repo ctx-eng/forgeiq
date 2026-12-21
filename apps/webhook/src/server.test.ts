@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { createWebhookServer, type WebhookQueue } from "./server.js";
 
 const secret = "test-webhook-secret";
+const metricsSecret = "test-metrics-secret";
 const payload = {
   action: "opened",
   installation: { id: 123 },
@@ -35,7 +36,7 @@ function signedHeaders(body: string, deliveryId = "delivery-123"): Record<string
 }
 
 async function withServer(queue: WebhookQueue, callback: (baseUrl: string) => Promise<void>): Promise<void> {
-  const server = createWebhookServer({ webhookSecret: secret, queue });
+  const server = createWebhookServer({ webhookSecret: secret, queue, metricsBearerToken: metricsSecret });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
   try {
@@ -98,6 +99,28 @@ test("returns retryable 503 when durable persistence fails", async () => {
   });
 });
 
+test("requires bearer authentication for Prometheus metrics while keeping readiness public", async () => {
+  await withServer({
+    enqueue: async () => ({ accepted: true }),
+    checkHealth: async () => {}
+  }, async (baseUrl) => {
+    assert.equal((await fetch(baseUrl + "/readyz")).status, 200);
+    const unauthorized = await fetch(baseUrl + "/metrics");
+    assert.equal(unauthorized.status, 401);
+    assert.equal(unauthorized.headers.get("www-authenticate"), 'Bearer realm="forgeiq-metrics"');
+
+    const wrongToken = await fetch(baseUrl + "/metrics", {
+      headers: { authorization: "Bearer wrong-token" }
+    });
+    assert.equal(wrongToken.status, 401);
+
+    const authorized = await fetch(baseUrl + "/metrics", {
+      headers: { authorization: `Bearer ${metricsSecret}` }
+    });
+    assert.equal(authorized.status, 200);
+  });
+});
+
 test("exposes database readiness and aggregate Prometheus metrics without request payloads", async () => {
   const originalLog = console.log;
   const logLines: string[] = [];
@@ -130,7 +153,9 @@ test("exposes database readiness and aggregate Prometheus metrics without reques
 
       const ready = await fetch(baseUrl + "/readyz");
       assert.equal(ready.status, 200);
-      const metrics = await fetch(baseUrl + "/metrics");
+      const metrics = await fetch(baseUrl + "/metrics", {
+        headers: { authorization: `Bearer ${metricsSecret}` }
+      });
       assert.equal(metrics.status, 200);
       const text = await metrics.text();
       assert.match(text, /forgeiq_events_total\{event="webhook_queued"\} 12/);
@@ -157,7 +182,9 @@ test("reports PostgreSQL failure as not ready while keeping liveness successful"
     const ready = await fetch(baseUrl + "/readyz");
     assert.equal(ready.status, 503);
     assert.equal(await ready.text(), JSON.stringify({ status: "not_ready" }));
-    const metrics = await fetch(baseUrl + "/metrics");
+    const metrics = await fetch(baseUrl + "/metrics", {
+      headers: { authorization: `Bearer ${metricsSecret}` }
+    });
     assert.equal(metrics.status, 200);
     assert.match(await metrics.text(), /forgeiq_database_ready 0/);
   });
