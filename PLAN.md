@@ -93,11 +93,9 @@ Delivered:
 - [x] `publishRemediationJob` — enforces `approved` state + passed validation/review before publishing; transitions job to `published` with branch/commit/PR metadata
 - [x] `forgeiq security-publish` — `--approve` (validated→approved), `--ready` (non-draft), `--allow-stale`, `--finding`; updates findings to `pr-open`
 
-Remaining:
-
-- [ ] PR-005 CI/check result integration on fix PRs (check-run publisher exists for reviews; wire to fix branches)
-- [ ] PR-007 Merged/resolved finding tracking (webhook on PR merge → finding `resolved`)
-- [ ] GitHub App permission audit: fix publishing needs `contents: write` + `pull_requests: write`
+- [x] PR-005 `createRemediationCheckRun` publishes a `forgeiq/remediation-validation` success check run on the fix head commit (advisory, linked to the PR); best-effort during publish
+- [x] PR-007 `forgeiq security-track` polls published fix PRs via `fetchPullRequestMergeState`; merged PRs stamp `publication.mergedAt` and move findings to `resolved` (poll-based; webhook-driven tracking remains an option)
+- [ ] GitHub App permission audit: fix publishing needs `contents: write` + `pull_requests: write`; check runs need `checks: write`
 
 ## Phase 5 — Production readiness (P2)
 

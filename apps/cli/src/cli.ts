@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import type { OutputFormat, GitChangeSet, ReviewSeverity } from "@forgeiq/contracts";
 import { measureChangedLineCoverage, readCoverageReport, renderChangedLineCoverageMarkdown, renderCoverageMarkdown } from "@forgeiq/coverage";
 import { readGitChanges } from "@forgeiq/git";
-import { fetchGitHubPullRequest, renderGitHubPullRequestMarkdown } from "@forgeiq/github";
+import { fetchGitHubPullRequest, fetchPullRequestMergeState, renderGitHubPullRequestMarkdown } from "@forgeiq/github";
 import { createRepositoryContextReport, readArchitecturePolicyDocument, renderMarkdownReport, scanRepository } from "@forgeiq/repository-intel";
 import { PostgresFindingsStore, type FindingsStore } from "@forgeiq/repository-intel/findings-store.js";
 import {
@@ -42,7 +42,7 @@ import {
 } from "@forgeiq/reviewer";
 
 export interface CliOptions {
-  command: "scan" | "analyze" | "review" | "github-pr" | "coverage" | "security-sync" | "security-remediate" | "security-publish";
+  command: "scan" | "analyze" | "review" | "github-pr" | "coverage" | "security-sync" | "security-remediate" | "security-publish" | "security-track";
   repo: string;
   base?: string;
   head?: string;
@@ -108,8 +108,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
   const args = argv.filter((arg) => arg !== "--");
   const commandToken = args[0] ?? "help";
   if (commandToken === "help" || commandToken === "--help" || commandToken === "-h") throw new Error("HELP");
-  if (!["scan", "analyze", "review", "github-pr", "coverage", "security-sync", "security-remediate", "security-publish"].includes(commandToken)) {
-    throw new Error(`Unknown command: ${commandToken}. Expected 'scan', 'analyze', 'review', 'github-pr', 'coverage', 'security-sync', 'security-remediate', or 'security-publish'.`);
+  if (!["scan", "analyze", "review", "github-pr", "coverage", "security-sync", "security-remediate", "security-publish", "security-track"].includes(commandToken)) {
+    throw new Error(`Unknown command: ${commandToken}. Expected 'scan', 'analyze', 'review', 'github-pr', 'coverage', 'security-sync', 'security-remediate', 'security-publish', or 'security-track'.`);
   }
 
   const values = new Map<string, string>();
@@ -164,7 +164,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       if (providers.length === 0) throw new Error("--providers must list at least one provider.");
     }
   }
-  if ((commandToken === "security-sync" || commandToken === "security-remediate" || commandToken === "security-publish") && (!values.get("owner") || !values.get("repository"))) {
+  if ((commandToken === "security-sync" || commandToken === "security-remediate" || commandToken === "security-publish" || commandToken === "security-track") && (!values.get("owner") || !values.get("repository"))) {
     throw new Error(`The ${commandToken} command requires --owner and --repository.`);
   }
   const minSeverityValue = values.get("min-severity");
@@ -288,6 +288,7 @@ function helpText(): string {
     "  forgeiq security-sync --owner <owner> --repository <repo> [--providers dependabot,code-scanning,secret-scanning|none] [--sarif <file[,file...]>] [--eslint <file[,file...]>] [--malware [--blocklist <json>]] [--sbom <path>] [--gate-severity <sev>] [--store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "  forgeiq security-remediate --owner <owner> --repository <repo> [--repo <checkout>] [--finding <fingerprint>] [--store <path>|postgres] [--job-store <path>|postgres] [--format markdown|json] [--out <path>]",
     "  forgeiq security-publish --owner <owner> --repository <repo> [--base <branch>] [--finding <fingerprint>] [--approve] [--ready] [--allow-stale] [--store <path>|postgres] [--job-store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
+    "  forgeiq security-track --owner <owner> --repository <repo> [--finding <fingerprint>] [--store <path>|postgres] [--job-store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "",
     "AI review configuration:",
     "  --ai                       Enable live specialist model review (off by default).",
@@ -329,6 +330,7 @@ function helpText(): string {
     "  --ready                    Create the fix PR ready-for-review (default: draft).",
     "  --allow-stale              Publish even when the patch base commit differs from the base head.",
     "  security-publish creates fix branches and draft PRs for 'approved' jobs; it never merges.",
+    "  security-track polls published fix PRs and marks findings 'resolved' when merged.",
     "",
     "Architecture policies:",
     "  --policy <path>            JSON policy document (version 1) evaluated against the repository graph.",
@@ -601,6 +603,75 @@ async function run(options: CliOptions): Promise<void> {
     if (options.out) {
       await writeFile(options.out, output, "utf8");
       process.stdout.write(`Wrote ${options.format} publish report to ${options.out}\n`);
+    } else process.stdout.write(output);
+    return;
+  }
+
+  if (options.command === "security-track") {
+    const token = process.env[options.tokenEnv];
+    if (!token) throw new Error(`Environment variable ${options.tokenEnv} is not set.`);
+    const repository = `${options.owner}/${options.repository}`;
+    const jobStore = await createRemediationJobStore(options.jobStore);
+    const tracked: Array<{ fingerprint: string; pullRequest: number; state: string; merged: boolean }> = [];
+    const skipped: Array<{ fingerprint: string; reason: string }> = [];
+    try {
+      const jobs = (await jobStore.listByRepository(repository))
+        .filter((job) => job.state === "published" && job.publication)
+        .filter((job) => !options.finding || job.findingFingerprint === options.finding);
+      for (const job of jobs) {
+        const publication = job.publication!;
+        try {
+          const mergeState = await fetchPullRequestMergeState({
+            owner: options.owner!,
+            repository: options.repository!,
+            pullNumber: publication.pullRequestNumber,
+            token
+          });
+          if (mergeState.merged && !publication.mergedAt) {
+            const updated: RemediationJob = {
+              ...job,
+              publication: { ...publication, mergedAt: mergeState.mergedAt ?? new Date().toISOString() },
+              updatedAt: new Date().toISOString()
+            };
+            await jobStore.save(updated);
+            tracked.push({ fingerprint: job.findingFingerprint, pullRequest: publication.pullRequestNumber, state: "merged", merged: true });
+          } else {
+            tracked.push({ fingerprint: job.findingFingerprint, pullRequest: publication.pullRequestNumber, state: mergeState.state, merged: mergeState.merged });
+          }
+        } catch (error) {
+          skipped.push({ fingerprint: job.findingFingerprint, reason: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    } finally {
+      await jobStore.close?.();
+    }
+    // Mark findings resolved for merged fix PRs.
+    const mergedFingerprints = tracked.filter((t) => t.merged).map((t) => t.fingerprint);
+    if (mergedFingerprints.length > 0 && options.store) {
+      const findingsStore = await createSecurityFindingsStore(options.store);
+      try {
+        for (const fingerprint of mergedFingerprints) {
+          await findingsStore.updateStatus(fingerprint, "resolved", { actor: "forgeiq-track" });
+        }
+      } finally {
+        await findingsStore.close?.();
+      }
+    }
+    const report = { repository, tracked, resolved: mergedFingerprints.length, skipped };
+    const output = options.format === "json"
+      ? `${JSON.stringify(report, null, 2)}\n`
+      : [
+          `# ForgeIQ Fix PR tracking — ${repository}`,
+          "",
+          "| Finding | PR | State | Merged |",
+          "| --- | --- | --- | --- |",
+          ...tracked.map((t) => `| \`${t.fingerprint.slice(0, 12)}…\` | #${t.pullRequest} | ${t.state} | ${t.merged ? "yes" : "no"} |`),
+          "",
+          `Resolved findings: ${mergedFingerprints.length}`
+        ].join("\n") + "\n";
+    if (options.out) {
+      await writeFile(options.out, output, "utf8");
+      process.stdout.write(`Wrote ${options.format} track report to ${options.out}\n`);
     } else process.stdout.write(output);
     return;
   }

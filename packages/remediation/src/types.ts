@@ -83,6 +83,8 @@ export interface RemediationPublication {
   pullRequestUrl: string;
   pullRequestHtmlUrl: string;
   publishedAt: string;
+  /** Set when the fix PR is observed merged (PR-007 tracking). */
+  mergedAt?: string;
 }
 
 export interface RemediationJob {

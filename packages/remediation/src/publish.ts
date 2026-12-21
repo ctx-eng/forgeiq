@@ -1,4 +1,4 @@
-import { publishFixPullRequest, type PublishFixPullRequestResult } from "@forgeiq/github";
+import { createRemediationCheckRun, publishFixPullRequest, type PublishFixPullRequestResult, type RemediationCheckRunResult } from "@forgeiq/github";
 import { transition } from "./state-machine.js";
 import type { RemediationJob, RemediationPublication } from "./types.js";
 
@@ -20,13 +20,19 @@ export interface PublishRemediationJobOptions {
   title?: string;
   /** Create the PR as ready-for-review instead of a draft (default draft). */
   draft?: boolean;
+  /** Publish a 'remediation validation passed' check run on the fix head (default true). */
+  publishCheckRun?: boolean;
   fetch?: Parameters<typeof publishFixPullRequest>[0]["fetch"];
+  lifecycleFetch?: Parameters<typeof createRemediationCheckRun>[0]["fetch"];
   now?: Date;
 }
 
 export interface PublishRemediationJobResult {
   job: RemediationJob;
   publication: PublishFixPullRequestResult;
+  checkRun?: RemediationCheckRunResult;
+  /** Set when the check-run publish failed; the PR itself was still created. */
+  checkRunError?: string;
 }
 
 function buildPullRequestBody(job: RemediationJob): string {
@@ -106,6 +112,26 @@ export async function publishRemediationJob(
     ...(options.fetch ? { fetch: options.fetch } : {})
   });
 
+  // PR-005: record the validation evidence as a check run on the fix head.
+  // Best-effort — a check-run failure must not fail an already-created PR.
+  let checkRun: RemediationCheckRunResult | undefined;
+  let checkRunError: string | undefined;
+  if (options.publishCheckRun !== false) {
+    try {
+      checkRun = await createRemediationCheckRun({
+        owner,
+        repository,
+        token: options.token,
+        ...(options.apiBaseUrl ? { apiBaseUrl: options.apiBaseUrl } : {}),
+        headSha: publication.commitSha,
+        detailsUrl: publication.pullRequestHtmlUrl,
+        ...(options.lifecycleFetch ? { fetch: options.lifecycleFetch } : {})
+      });
+    } catch (error) {
+      checkRunError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
   const now = (options.now ?? new Date()).toISOString();
   const updated: RemediationJob = {
     ...transition(job, "published", {
@@ -123,5 +149,10 @@ export async function publishRemediationJob(
       publishedAt: now
     }
   };
-  return { job: updated, publication };
+  return {
+    job: updated,
+    publication,
+    ...(checkRun ? { checkRun } : {}),
+    ...(checkRunError ? { checkRunError } : {})
+  };
 }

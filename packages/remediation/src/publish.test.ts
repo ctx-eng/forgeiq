@@ -55,6 +55,14 @@ function githubMock(): GitHubWriteFetch {
   };
 }
 
+function lifecycleMock() {
+  return async (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => ({
+    ok: true,
+    status: 201,
+    json: async () => ({ id: 900 })
+  });
+}
+
 async function approvedJob(): Promise<RemediationJob> {
   const result = await runRemediationPipeline(finding(), {
     repository: "acme/demo",
@@ -70,8 +78,9 @@ async function approvedJob(): Promise<RemediationJob> {
 describe("publishRemediationJob", () => {
   it("publishes an approved job and records publication metadata", async () => {
     const job = await approvedJob();
-    const result = await publishRemediationJob(job, { token: "tok", fetch: githubMock(), now: NOW });
+    const result = await publishRemediationJob(job, { token: "tok", fetch: githubMock(), lifecycleFetch: lifecycleMock(), now: NOW });
     assert.equal(result.job.state, "published");
+    assert.equal(result.checkRun?.checkRunId, 900);
     assert.equal(result.job.publication?.pullRequestNumber, 42);
     assert.equal(result.job.publication?.branch, "forgeiq/fix-" + "e".repeat(12));
     assert.equal(result.job.publication?.pullRequestHtmlUrl, "https://github.com/acme/demo/pull/42");
@@ -87,7 +96,7 @@ describe("publishRemediationJob", () => {
       now: NOW
     });
     await assert.rejects(
-      publishRemediationJob(result.job, { token: "tok", fetch: githubMock() }),
+      publishRemediationJob(result.job, { token: "tok", fetch: githubMock(), publishCheckRun: false }),
       RemediationPublishError
     );
   });
