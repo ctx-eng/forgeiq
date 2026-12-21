@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { GitHubAlertFetch } from "./github-alerts.js";
+import { InMemorySecurityFindingsStore } from "./store.js";
+import { syncRepositorySecurityAlerts } from "./sync.js";
+
+const NOW = new Date("2026-01-01T00:00:00.000Z");
+
+function dependabotPayload(number: number, state = "open"): Record<string, unknown> {
+  return {
+    number,
+    state,
+    dependency: {
+      package: { ecosystem: "npm", name: `pkg-${number}` },
+      manifest_path: "package.json"
+    },
+    security_advisory: { summary: `Vuln ${number}`, severity: "high" },
+    security_vulnerability: {
+      severity: "high",
+      vulnerable_version_range: "< 1.0.0",
+      first_patched_version: { identifier: "1.0.0" }
+    },
+    html_url: `https://github.com/o/r/security/dependabot/${number}`,
+    created_at: "2025-12-01T00:00:00Z",
+    updated_at: "2025-12-02T00:00:00Z"
+  };
+}
+
+function codeScanningPayload(number: number, state = "open"): Record<string, unknown> {
+  return {
+    number,
+    state,
+    rule: { id: `rule-${number}`, severity: "error", name: `Rule ${number}` },
+    tool: { name: "CodeQL" },
+    most_recent_instance: { location: { path: `src/f${number}.ts`, start_line: 1 } },
+    html_url: `https://github.com/o/r/security/code-scanning/${number}`,
+    created_at: "2025-12-01T00:00:00Z",
+    updated_at: "2025-12-02T00:00:00Z"
+  };
+}
+
+function routerFetch(routes: Record<string, unknown[][]>): { fetch: GitHubAlertFetch; calls: string[] } {
+  const calls: string[] = [];
+  const counters = new Map<string, number>();
+  const fetchImpl: GitHubAlertFetch = async (url) => {
+    calls.push(url);
+    const key = url.includes("/dependabot/alerts")
+      ? "dependabot"
+      : url.includes("/code-scanning/alerts")
+        ? "code-scanning"
+        : "unknown";
+    const index = counters.get(key) ?? 0;
+    counters.set(key, index + 1);
+    const pages = routes[key] ?? [[]];
+    const data = pages[Math.min(index, pages.length - 1)] ?? [];
+    return { ok: true, status: 200, json: async () => data };
+  };
+  return { fetch: fetchImpl, calls };
+}
+
+describe("syncRepositorySecurityAlerts", () => {
+  it("ingests and deduplicates alerts across repeated syncs", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const { fetch } = routerFetch({
+      dependabot: [[dependabotPayload(1), dependabotPayload(2)]],
+      "code-scanning": [[codeScanningPayload(10)]]
+    });
+    const options = {
+      owner: "o",
+      repository: "r",
+      token: "t",
+      fetch,
+      store,
+      now: NOW
+    };
+
+    const first = await syncRepositorySecurityAlerts(options);
+    assert.equal(first.repository, "o/r");
+    assert.equal(first.findings.length, 3);
+    const dependabot = first.providers.find((p) => p.provider === "dependabot");
+    assert.equal(dependabot?.created, 2);
+    assert.equal(dependabot?.fetched, 2);
+
+    const second = await syncRepositorySecurityAlerts({
+      ...options,
+      now: new Date("2026-01-02T00:00:00.000Z")
+    });
+    assert.equal(second.providers.find((p) => p.provider === "dependabot")?.unchanged, 2);
+    assert.equal(second.providers.find((p) => p.provider === "code-scanning")?.created, 0);
+    assert.equal(second.providers.find((p) => p.provider === "code-scanning")?.unchanged, 1);
+    assert.equal((await store.listByRepository("o/r")).length, 3);
+  });
+
+  it("transitions status when upstream alerts are fixed or dismissed", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    let state = "open";
+    const fetchImpl: GitHubAlertFetch = async (url) => {
+      if (url.includes("/dependabot/alerts")) {
+        return { ok: true, status: 200, json: async () => [dependabotPayload(5, state)] };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    };
+    const options = { owner: "o", repository: "r", token: "t", fetch: fetchImpl, store, now: NOW };
+
+    await syncRepositorySecurityAlerts(options);
+    state = "fixed";
+    const report = await syncRepositorySecurityAlerts(options);
+    const finding = report.findings.find((f) => f.source.alertId === "5");
+    assert.equal(finding?.status, "resolved");
+    assert.equal(report.providers.find((p) => p.provider === "dependabot")?.updated, 1);
+  });
+
+  it("preserves remediation status when upstream alert stays open", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const { fetch } = routerFetch({
+      dependabot: [[dependabotPayload(9)]],
+      "code-scanning": [[]]
+    });
+    const options = { owner: "o", repository: "r", token: "t", fetch, store, now: NOW };
+    const first = await syncRepositorySecurityAlerts(options);
+    const fingerprint = first.findings[0]!.fingerprint;
+    await store.updateStatus(fingerprint, "fix-proposed");
+
+    const second = await syncRepositorySecurityAlerts(options);
+    const finding = second.findings.find((f) => f.fingerprint === fingerprint);
+    assert.equal(finding?.status, "fix-proposed");
+  });
+
+  it("reports stale findings without auto-dismissing them", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const { fetch } = routerFetch({
+      dependabot: [[dependabotPayload(1)], []],
+      "code-scanning": [[]]
+    });
+    const options = { owner: "o", repository: "r", token: "t", fetch, store, now: NOW };
+
+    await syncRepositorySecurityAlerts(options);
+    const second = await syncRepositorySecurityAlerts({
+      ...options,
+      now: new Date("2026-01-02T00:00:00.000Z")
+    });
+    assert.equal(second.stale.length, 1);
+    assert.equal(second.stale[0]?.status, "open");
+    const stored = await store.findByFingerprint(second.stale[0]!.fingerprint);
+    assert.equal(stored?.status, "open");
+  });
+
+  it("records provider errors and continues with other providers", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const fetchImpl: GitHubAlertFetch = async (url) => {
+      if (url.includes("/dependabot/alerts")) {
+        return { ok: false, status: 403, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, json: async () => [codeScanningPayload(3)] };
+    };
+    const report = await syncRepositorySecurityAlerts({
+      owner: "o",
+      repository: "r",
+      token: "t",
+      fetch: fetchImpl,
+      store,
+      now: NOW
+    });
+    const dependabot = report.providers.find((p) => p.provider === "dependabot");
+    assert.ok(dependabot?.error);
+    assert.equal(report.findings.length, 1);
+  });
+
+  it("throws when every provider fails", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const fetchImpl: GitHubAlertFetch = async () => ({ ok: false, status: 500, json: async () => ({}) });
+    await assert.rejects(() =>
+      syncRepositorySecurityAlerts({
+        owner: "o",
+        repository: "r",
+        token: "t",
+        fetch: fetchImpl,
+        store,
+        now: NOW
+      })
+    );
+  });
+});

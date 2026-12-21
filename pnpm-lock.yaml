@@ -215,6 +215,9 @@ importers:
       '@forgeiq/reviewer':
         specifier: workspace:*
         version: link:../../packages/reviewer
+      '@forgeiq/security':
+        specifier: workspace:*
+        version: link:../../packages/security
       pg:
         specifier: ^8.11.0
         version: 8.23.1
@@ -308,6 +311,12 @@ importers:
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
+
+  packages/security:
+    dependencies:
+      '@forgeiq/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
 packages:
 

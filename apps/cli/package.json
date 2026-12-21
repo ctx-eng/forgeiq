@@ -13,6 +13,7 @@
     "@forgeiq/github": "workspace:*",
     "@forgeiq/repository-intel": "workspace:*",
     "@forgeiq/reviewer": "workspace:*",
+    "@forgeiq/security": "workspace:*",
     "pg": "^8.11.0"
   },
   "scripts": {

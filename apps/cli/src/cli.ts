@@ -9,6 +9,14 @@ import { fetchGitHubPullRequest, renderGitHubPullRequestMarkdown } from "@forgei
 import { createRepositoryContextReport, readArchitecturePolicyDocument, renderMarkdownReport, scanRepository } from "@forgeiq/repository-intel";
 import { PostgresFindingsStore, type FindingsStore } from "@forgeiq/repository-intel/findings-store.js";
 import {
+  JsonlSecurityFindingsStore,
+  PostgresSecurityFindingsStore,
+  renderSecuritySyncMarkdown,
+  syncRepositorySecurityAlerts,
+  type SecurityAlertProvider,
+  type SecurityFindingsStore
+} from "@forgeiq/security";
+import {
   AnthropicReviewProvider,
   GeminiReviewProvider,
   OpenAICompatibleReviewProvider,
@@ -18,7 +26,7 @@ import {
 } from "@forgeiq/reviewer";
 
 export interface CliOptions {
-  command: "scan" | "analyze" | "review" | "github-pr" | "coverage";
+  command: "scan" | "analyze" | "review" | "github-pr" | "coverage" | "security-sync";
   repo: string;
   base?: string;
   head?: string;
@@ -32,6 +40,8 @@ export interface CliOptions {
   pullNumber?: number;
   tokenEnv: string;
   coverageReport?: string | undefined;
+  providers?: SecurityAlertProvider[];
+  store?: string;
   minSeverity?: ReviewSeverity;
   ai: boolean;
   provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
@@ -55,7 +65,7 @@ const VALUE_OPTIONS = new Set([
   "repo", "base", "head", "format", "out", "max-files", "cache-dir", "owner", "repository", "pull",
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
-  "max-ai-files", "max-ai-context-files", "max-ai-input-chars",
+  "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store",
   "provider", "policy"
 ]);
 
@@ -70,8 +80,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
   const args = argv.filter((arg) => arg !== "--");
   const commandToken = args[0] ?? "help";
   if (commandToken === "help" || commandToken === "--help" || commandToken === "-h") throw new Error("HELP");
-  if (commandToken !== "scan" && commandToken !== "analyze" && commandToken !== "review" && commandToken !== "github-pr" && commandToken !== "coverage") {
-    throw new Error(`Unknown command: ${commandToken}. Expected 'scan', 'analyze', 'review', 'github-pr', or 'coverage'.`);
+  if (commandToken !== "scan" && commandToken !== "analyze" && commandToken !== "review" && commandToken !== "github-pr" && commandToken !== "coverage" && commandToken !== "security-sync") {
+    throw new Error(`Unknown command: ${commandToken}. Expected 'scan', 'analyze', 'review', 'github-pr', 'coverage', or 'security-sync'.`);
   }
 
   const values = new Map<string, string>();
@@ -108,6 +118,22 @@ export function parseCliArgs(argv: string[]): CliOptions {
   const pullNumber = values.has("pull") ? Number(values.get("pull")) : undefined;
   if (commandToken === "github-pr" && (!values.get("owner") || !values.get("repository") || !Number.isSafeInteger(pullNumber) || (pullNumber ?? 0) < 1)) {
     throw new Error("The github-pr command requires --owner, --repository, and a positive --pull number.");
+  }
+
+  let providers: SecurityAlertProvider[] | undefined;
+  if (values.has("providers")) {
+    const allowed = new Set<SecurityAlertProvider>(["dependabot", "code-scanning"]);
+    providers = values.get("providers")!.split(",").map((item) => item.trim()).filter((item) => item.length > 0)
+      .map((item) => {
+        if (!allowed.has(item as SecurityAlertProvider)) {
+          throw new Error(`--providers entries must be 'dependabot' or 'code-scanning' (got '${item}').`);
+        }
+        return item as SecurityAlertProvider;
+      });
+    if (providers.length === 0) throw new Error("--providers must list at least one provider.");
+  }
+  if (commandToken === "security-sync" && (!values.get("owner") || !values.get("repository"))) {
+    throw new Error("The security-sync command requires --owner and --repository.");
   }
 
   const minSeverityValue = values.get("min-severity");
@@ -193,6 +219,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     ...(inputCostPerMillion !== undefined ? { inputCostPerMillion } : {}),
     ...(outputCostPerMillion !== undefined ? { outputCostPerMillion } : {}),
     coverageReport: values.get("coverage-report") ?? undefined,
+    ...(providers ? { providers } : {}),
+    ...(values.get("store") ? { store: values.get("store")! } : {}),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
@@ -211,6 +239,7 @@ function helpText(): string {
     "  forgeiq review [--repo <path>] [--base <ref> --head <ref>] [--ai --model <model>] [--api-key-env OPENAI_API_KEY] [--base-url <url>] [--max-model-calls 1..5]",
     "  forgeiq github-pr --owner <owner> --repository <repo> --pull <number> [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "  forgeiq coverage [--coverage-report <path>]",
+    "  forgeiq security-sync --owner <owner> --repository <repo> [--providers dependabot,code-scanning] [--store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "",
     "AI review configuration:",
     "  --ai                       Enable live specialist model review (off by default).",
@@ -232,6 +261,10 @@ function helpText(): string {
     "Coverage configuration:",
     "  --coverage-report <path>   Path to coverage report (LCOV or Istanbul JSON).",
     "",
+    "Security sync configuration:",
+    "  --providers <list>         Comma-separated alert providers: dependabot, code-scanning (default both).",
+    "  --store <path>             JSONL findings store path, or 'postgres' to use FORGEIQ_POSTGRES_URL.",
+    "",
     "Architecture policies:",
     "  --policy <path>            JSON policy document (version 1) evaluated against the repository graph.",
     "",
@@ -241,7 +274,52 @@ function helpText(): string {
   ].join("\n");
 }
 
+async function createSecurityFindingsStore(storeOption: string | undefined): Promise<SecurityFindingsStore> {
+  const usePostgres = storeOption === "postgres" || (!storeOption && process.env.FORGEIQ_SECURITY_STORE === "postgres");
+  if (usePostgres) {
+    const connectionString = process.env.FORGEIQ_POSTGRES_URL;
+    if (!connectionString) throw new Error("FORGEIQ_POSTGRES_URL is required when using the postgres security findings store.");
+    const { Pool } = await import("pg");
+    const sslMode = (process.env.FORGEIQ_POSTGRES_SSL ?? "disable").toLowerCase();
+    const ssl = sslMode === "require" || sslMode === "true"
+      ? { rejectUnauthorized: true }
+      : sslMode === "no-verify"
+        ? { rejectUnauthorized: false }
+        : false;
+    return new PostgresSecurityFindingsStore(new Pool({ connectionString, ssl }));
+  }
+  const storePath = path.resolve(
+    storeOption ?? process.env.FORGEIQ_SECURITY_FINDINGS_PATH ?? "./security-findings.jsonl"
+  );
+  return new JsonlSecurityFindingsStore(storePath);
+}
+
 async function run(options: CliOptions): Promise<void> {
+  if (options.command === "security-sync") {
+    const token = process.env[options.tokenEnv];
+    if (!token) throw new Error(`Environment variable ${options.tokenEnv} is not set.`);
+    const store = await createSecurityFindingsStore(options.store);
+    try {
+      const report = await syncRepositorySecurityAlerts({
+        owner: options.owner!,
+        repository: options.repository!,
+        token,
+        store,
+        ...(options.providers ? { providers: options.providers } : {})
+      });
+      const output = options.format === "json"
+        ? `${JSON.stringify(report, null, 2)}\n`
+        : renderSecuritySyncMarkdown(report);
+      if (options.out) {
+        await writeFile(options.out, output, "utf8");
+        process.stdout.write(`Wrote ${options.format} security sync report to ${options.out}\n`);
+      } else process.stdout.write(output);
+    } finally {
+      await store.close?.();
+    }
+    return;
+  }
+
   if (options.command === "github-pr") {
     const token = process.env[options.tokenEnv];
     if (!token) throw new Error(`Environment variable ${options.tokenEnv} is not set.`);
