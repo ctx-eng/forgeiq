@@ -19,7 +19,7 @@
 | Phase 1 — Security foundation (P0) | SEC-001…SEC-007 | ✅ Complete (`ba0840b`) |
 | Phase 2 — Malware & code quality (P1) | SEC-008…SEC-011, QLT-001…QLT-004 | 🔶 In progress |
 | Phase 3 — AI remediation (P1) | AI-001…AI-007 | 🔶 In progress |
-| Phase 4 — Automated fix PRs (P1) | PR-001…PR-007 | 🔶 In progress |
+| Phase 4 — Automated fix PRs (P1) | PR-001…PR-007 | ✅ Complete (poll-based tracking; permission audit pending) |
 | Phase 5 — Production readiness (P2) | OPS-001…OPS-007 | ⬜ Pending |
 
 ## Phase 1 — Security foundation (DONE)
