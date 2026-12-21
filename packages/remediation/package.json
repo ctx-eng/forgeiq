@@ -9,6 +9,7 @@
   "types": "./dist/index.d.ts",
   "dependencies": {
     "@forgeiq/contracts": "workspace:*",
+    "@forgeiq/github": "workspace:*",
     "@forgeiq/security": "workspace:*"
   },
   "scripts": {

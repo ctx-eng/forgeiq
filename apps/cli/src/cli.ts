@@ -25,8 +25,11 @@ import {
   InMemoryRemediationJobStore,
   JsonlRemediationJobStore,
   PostgresRemediationJobStore,
+  publishRemediationJob,
   renderRemediationBatchMarkdown,
   runRemediationPipeline,
+  transition,
+  type RemediationJob,
   type RemediationJobStore
 } from "@forgeiq/remediation";
 import {
@@ -39,7 +42,7 @@ import {
 } from "@forgeiq/reviewer";
 
 export interface CliOptions {
-  command: "scan" | "analyze" | "review" | "github-pr" | "coverage" | "security-sync" | "security-remediate";
+  command: "scan" | "analyze" | "review" | "github-pr" | "coverage" | "security-sync" | "security-remediate" | "security-publish";
   repo: string;
   base?: string;
   head?: string;
@@ -63,6 +66,9 @@ export interface CliOptions {
   finding?: string;
   blocklist?: string;
   malware: boolean;
+  approve: boolean;
+  ready: boolean;
+  allowStale: boolean;
   minSeverity?: ReviewSeverity;
   ai: boolean;
   provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
@@ -102,8 +108,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
   const args = argv.filter((arg) => arg !== "--");
   const commandToken = args[0] ?? "help";
   if (commandToken === "help" || commandToken === "--help" || commandToken === "-h") throw new Error("HELP");
-  if (!["scan", "analyze", "review", "github-pr", "coverage", "security-sync", "security-remediate"].includes(commandToken)) {
-    throw new Error(`Unknown command: ${commandToken}. Expected 'scan', 'analyze', 'review', 'github-pr', 'coverage', 'security-sync', or 'security-remediate'.`);
+  if (!["scan", "analyze", "review", "github-pr", "coverage", "security-sync", "security-remediate", "security-publish"].includes(commandToken)) {
+    throw new Error(`Unknown command: ${commandToken}. Expected 'scan', 'analyze', 'review', 'github-pr', 'coverage', 'security-sync', 'security-remediate', or 'security-publish'.`);
   }
 
   const values = new Map<string, string>();
@@ -158,7 +164,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       if (providers.length === 0) throw new Error("--providers must list at least one provider.");
     }
   }
-  if ((commandToken === "security-sync" || commandToken === "security-remediate") && (!values.get("owner") || !values.get("repository"))) {
+  if ((commandToken === "security-sync" || commandToken === "security-remediate" || commandToken === "security-publish") && (!values.get("owner") || !values.get("repository"))) {
     throw new Error(`The ${commandToken} command requires --owner and --repository.`);
   }
   const minSeverityValue = values.get("min-severity");
@@ -258,6 +264,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
     ...(values.get("finding") ? { finding: values.get("finding")! } : {}),
     ...(values.get("blocklist") ? { blocklist: path.resolve(values.get("blocklist")!) } : {}),
     malware: values.has("malware"),
+    approve: values.has("approve"),
+    ready: values.has("ready"),
+    allowStale: values.has("allow-stale"),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
@@ -278,6 +287,7 @@ function helpText(): string {
     "  forgeiq coverage [--coverage-report <path>]",
     "  forgeiq security-sync --owner <owner> --repository <repo> [--providers dependabot,code-scanning,secret-scanning|none] [--sarif <file[,file...]>] [--eslint <file[,file...]>] [--malware [--blocklist <json>]] [--sbom <path>] [--gate-severity <sev>] [--store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "  forgeiq security-remediate --owner <owner> --repository <repo> [--repo <checkout>] [--finding <fingerprint>] [--store <path>|postgres] [--job-store <path>|postgres] [--format markdown|json] [--out <path>]",
+    "  forgeiq security-publish --owner <owner> --repository <repo> [--base <branch>] [--finding <fingerprint>] [--approve] [--ready] [--allow-stale] [--store <path>|postgres] [--job-store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "",
     "AI review configuration:",
     "  --ai                       Enable live specialist model review (off by default).",
@@ -313,6 +323,12 @@ function helpText(): string {
     "Remediation configuration:",
     "  --finding <fingerprint>    Remediate a single finding (default: all open dependency findings).",
     "  security-remediate runs the validation pipeline only — it never creates branches or PRs.",
+    "",
+    "Publish configuration:",
+    "  --approve                  Transition 'validated' jobs to 'approved' before publishing.",
+    "  --ready                    Create the fix PR ready-for-review (default: draft).",
+    "  --allow-stale              Publish even when the patch base commit differs from the base head.",
+    "  security-publish creates fix branches and draft PRs for 'approved' jobs; it never merges.",
     "",
     "Architecture policies:",
     "  --policy <path>            JSON policy document (version 1) evaluated against the repository graph.",
@@ -487,6 +503,105 @@ async function run(options: CliOptions): Promise<void> {
     } finally {
       await store.close?.();
     }
+    return;
+  }
+
+  if (options.command === "security-publish") {
+    const token = process.env[options.tokenEnv];
+    if (!token) throw new Error(`Environment variable ${options.tokenEnv} is not set.`);
+    const repository = `${options.owner}/${options.repository}`;
+    const baseRef = options.base ?? "main";
+    const jobStore = await createRemediationJobStore(options.jobStore);
+    const published: Array<{ fingerprint: string; pullRequest: number; url: string; created: boolean }> = [];
+    const skipped: Array<{ fingerprint: string; reason: string }> = [];
+    try {
+      const jobs = (await jobStore.listByRepository(repository))
+        .filter((job) => !options.finding || job.findingFingerprint === options.finding);
+      // Resolve the current base head once for stale-patch protection.
+      let baseHead: string | null = null;
+      try {
+        const res = await fetch(
+          `https://api.github.com/repos/${encodeURIComponent(options.owner!)}/${encodeURIComponent(options.repository!)}/git/ref/heads/${baseRef}`,
+          { headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28" } }
+        );
+        if (res.ok) {
+          const data = await res.json() as { object?: { sha?: string } };
+          baseHead = data.object?.sha ?? null;
+        }
+      } catch {
+        baseHead = null; // staleness check is best-effort; publisher still binds to patch baseSha
+      }
+      for (const stored of jobs) {
+        let job: RemediationJob = stored;
+        try {
+          if (job.state === "validated" && options.approve) {
+            job = transition(job, "approved", { actor: "forgeiq-cli", note: "approved via security-publish --approve" });
+            await jobStore.save(job);
+          }
+          if (job.state !== "approved") {
+            skipped.push({ fingerprint: job.findingFingerprint, reason: `state '${job.state}' is not publishable` });
+            continue;
+          }
+          const patchBase = job.patch?.baseCommitSha ?? null;
+          if (patchBase && baseHead && patchBase !== baseHead && !options.allowStale) {
+            skipped.push({ fingerprint: job.findingFingerprint, reason: `stale patch (base ${patchBase.slice(0, 12)} vs head ${baseHead.slice(0, 12)}); rerun security-remediate or pass --allow-stale` });
+            continue;
+          }
+          const result = await publishRemediationJob(job, {
+            token,
+            baseRef,
+            draft: !options.ready
+          });
+          await jobStore.save(result.job);
+          published.push({
+            fingerprint: job.findingFingerprint,
+            pullRequest: result.publication.pullRequestNumber,
+            url: result.publication.pullRequestHtmlUrl,
+            created: result.publication.createdPullRequest
+          });
+        } catch (error) {
+          skipped.push({
+            fingerprint: job.findingFingerprint,
+            reason: error instanceof Error ? error.message : String(error)
+          });
+        }
+      }
+    } finally {
+      await jobStore.close?.();
+    }
+    // Reflect published fixes on the findings store when configured.
+    if (published.length > 0 && options.store) {
+      const findingsStore = await createSecurityFindingsStore(options.store);
+      try {
+        for (const entry of published) {
+          await findingsStore.updateStatus(entry.fingerprint, "pr-open", { actor: "forgeiq-publish" });
+        }
+      } finally {
+        await findingsStore.close?.();
+      }
+    }
+    const report = { repository, baseRef, published, skipped };
+    const output = options.format === "json"
+      ? `${JSON.stringify(report, null, 2)}\n`
+      : [
+          `# ForgeIQ Fix PR publication — ${repository}`,
+          "",
+          `Base ref: \`${baseRef}\``,
+          "",
+          "## Published",
+          "",
+          ...(published.length === 0 ? ["None."] : published.map((p) => `- \`${p.fingerprint.slice(0, 12)}…\` → PR #${p.pullRequest} (${p.created ? "created" : "existing"}): ${p.url}`)),
+          "",
+          "## Skipped",
+          "",
+          ...(skipped.length === 0 ? ["None."] : skipped.map((s) => `- \`${s.fingerprint.slice(0, 12)}…\`: ${s.reason}`)),
+          "",
+          "ForgeIQ never merges its own remediation PRs; human review and branch protection apply."
+        ].join("\n") + "\n";
+    if (options.out) {
+      await writeFile(options.out, output, "utf8");
+      process.stdout.write(`Wrote ${options.format} publish report to ${options.out}\n`);
+    } else process.stdout.write(output);
     return;
   }
 

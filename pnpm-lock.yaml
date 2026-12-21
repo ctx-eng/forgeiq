@@ -299,6 +299,9 @@ importers:
       '@forgeiq/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@forgeiq/github':
+        specifier: workspace:*
+        version: link:../github
       '@forgeiq/security':
         specifier: workspace:*
         version: link:../security

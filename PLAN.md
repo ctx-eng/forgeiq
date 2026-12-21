@@ -19,7 +19,7 @@
 | Phase 1 — Security foundation (P0) | SEC-001…SEC-007 | ✅ Complete (`ba0840b`) |
 | Phase 2 — Malware & code quality (P1) | SEC-008…SEC-011, QLT-001…QLT-004 | 🔶 In progress |
 | Phase 3 — AI remediation (P1) | AI-001…AI-007 | 🔶 In progress |
-| Phase 4 — Automated fix PRs (P1) | PR-001…PR-007 | ⬜ Pending |
+| Phase 4 — Automated fix PRs (P1) | PR-001…PR-007 | 🔶 In progress |
 | Phase 5 — Production readiness (P2) | OPS-001…OPS-007 | ⬜ Pending |
 
 ## Phase 1 — Security foundation (DONE)
@@ -83,17 +83,21 @@ Remaining:
 - [ ] Lockfile regeneration in patches (currently manifest-only bumps)
 - [ ] Worker integration: run remediation pipelines from the durable queue instead of CLI-only
 
-## Phase 4 — Automated fix PRs (P1)
+## Phase 4 — Automated fix PRs (P1) — IN PROGRESS
 
-- [ ] PR-001 GitHub branch creation
-- [ ] PR-002 Commit publication
-- [ ] PR-003 Fix PR creation (evidence + validation results in description)
-- [ ] PR-004 PR descriptions and finding references
-- [ ] PR-005 CI/check result integration
-- [ ] PR-006 Stale-commit and duplicate-PR protection
-- [ ] PR-007 Merged/resolved finding tracking
+Delivered:
 
-**Exit criteria:** verified fix published as PR; never autonomously merged.
+- [x] PR-001/002/003 `publishFixPullRequest` in `@forgeiq/github` — Git Data API flow (tree → commit → ref → PR), draft-by-default, atomic multi-file patches, injectable fetch
+- [x] PR-004 PR body includes action/rationale, per-check validation results, finding fingerprint reference, and safety notice
+- [x] PR-006 Duplicate-PR protection (existing open PR for the head branch is reused) + stale-patch guard in `security-publish` (skips when patch base ≠ base head unless `--allow-stale`)
+- [x] `publishRemediationJob` — enforces `approved` state + passed validation/review before publishing; transitions job to `published` with branch/commit/PR metadata
+- [x] `forgeiq security-publish` — `--approve` (validated→approved), `--ready` (non-draft), `--allow-stale`, `--finding`; updates findings to `pr-open`
+
+Remaining:
+
+- [ ] PR-005 CI/check result integration on fix PRs (check-run publisher exists for reviews; wire to fix branches)
+- [ ] PR-007 Merged/resolved finding tracking (webhook on PR merge → finding `resolved`)
+- [ ] GitHub App permission audit: fix publishing needs `contents: write` + `pull_requests: write`
 
 ## Phase 5 — Production readiness (P2)
 

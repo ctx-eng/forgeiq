@@ -114,3 +114,11 @@ export type {
   WithIsolatedGitHubPullRequestCheckoutOptions,
   CreateIsolatedGitHubPullRequestAnalyzerOptions
 } from "./isolated-checkout.js";
+
+export { publishFixPullRequest } from "./fix-pr-publisher.js";
+export type {
+  FixPullRequestFile,
+  GitHubWriteFetch,
+  PublishFixPullRequestOptions,
+  PublishFixPullRequestResult
+} from "./fix-pr-publisher.js";

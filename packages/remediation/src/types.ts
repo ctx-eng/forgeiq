@@ -75,6 +75,16 @@ export interface StateTransition {
   note?: string;
 }
 
+export interface RemediationPublication {
+  branch: string;
+  commitSha: string;
+  baseSha: string;
+  pullRequestNumber: number;
+  pullRequestUrl: string;
+  pullRequestHtmlUrl: string;
+  publishedAt: string;
+}
+
 export interface RemediationJob {
   id: string;
   repository: string;
@@ -84,6 +94,7 @@ export interface RemediationJob {
   patch?: GeneratedPatch;
   validation?: ValidationReport;
   review?: ReviewReport;
+  publication?: RemediationPublication;
   history: StateTransition[];
   createdAt: string;
   updatedAt: string;

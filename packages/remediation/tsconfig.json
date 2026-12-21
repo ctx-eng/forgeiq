@@ -1,6 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": "dist", "tsBuildInfoFile": "./.tsbuildinfo" },
-  "references": [{ "path": "../contracts" }, { "path": "../security" }],
+  "references": [{ "path": "../contracts" }, { "path": "../github" }, { "path": "../security" }],
   "include": ["src/**/*.ts"]
 }

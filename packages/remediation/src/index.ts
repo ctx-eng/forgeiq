@@ -5,6 +5,7 @@ export type {
   RemediationContext,
   RemediationJob,
   RemediationPlan,
+  RemediationPublication,
   RemediationState,
   ReviewReport,
   StateTransition,
@@ -42,3 +43,6 @@ export {
   PostgresRemediationJobStore
 } from "./job-store.js";
 export type { RemediationJobStore, PgPoolLike } from "./job-store.js";
+
+export { publishRemediationJob, RemediationPublishError } from "./publish.js";
+export type { PublishRemediationJobOptions, PublishRemediationJobResult } from "./publish.js";
