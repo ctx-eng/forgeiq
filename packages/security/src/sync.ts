@@ -1,9 +1,18 @@
+import { readFile } from "node:fs/promises";
 import {
   fetchGitHubCodeScanningAlerts,
   fetchGitHubDependabotAlerts,
+  fetchGitHubSecretScanningAlerts,
   type FetchGitHubSecurityAlertsOptions,
   type GitHubAlertFetch
 } from "./github-alerts.js";
+import {
+  BlocklistMalwareProvider,
+  collectNpmDependencyInventory,
+  type MalwareBlocklistEntry,
+  type MalwareIntelligenceProvider
+} from "./malware.js";
+import { parseSarifFindings } from "./sarif.js";
 import type { SecurityFindingsStore } from "./store.js";
 import type {
   SecurityAlertProvider,
@@ -28,7 +37,8 @@ const TERMINAL_PROVIDER_STATUSES: ReadonlySet<SecurityFindingStatus> = new Set([
 
 const PROVIDER_SOURCE_NAMES: Record<SecurityAlertProvider, string> = {
   dependabot: "github:dependabot",
-  "code-scanning": "github:code-scanning"
+  "code-scanning": "github:code-scanning",
+  "secret-scanning": "github:secret-scanning"
 };
 
 export interface SyncRepositorySecurityAlertsOptions
@@ -36,6 +46,14 @@ export interface SyncRepositorySecurityAlertsOptions
   providers?: SecurityAlertProvider[];
   fetch?: GitHubAlertFetch;
   store: SecurityFindingsStore;
+  /** Local SARIF 2.1.0 files to ingest alongside GitHub alerts. */
+  sarifFiles?: string[];
+  /** Optional local dependency malware scan rooted at this directory. */
+  malwareScan?: {
+    root: string;
+    providers?: MalwareIntelligenceProvider[];
+    blocklist?: MalwareBlocklistEntry[];
+  };
 }
 
 function stableStringify(value: unknown): string {
@@ -68,6 +86,8 @@ function findingContentKey(finding: SecurityFinding): string {
  * Lifecycle rules:
  * - A provider-reported resolved/dismissed state always wins (the upstream
  *   alert was explicitly closed).
+ * - A human "dismissed" status is sticky: local/provider "open" observations
+ *   never resurrect it (upstream fixed/dismissed may still transition it).
  * - An open upstream state never downgrades an in-flight remediation status
  *   (triaged / fix-proposed / fix-validated / pr-open).
  * - An open upstream state after a previously resolved finding reopens it,
@@ -78,6 +98,8 @@ function mergeFinding(existing: SecurityFinding | null, incoming: SecurityFindin
   let status: SecurityFindingStatus;
   if (TERMINAL_PROVIDER_STATUSES.has(incoming.status)) {
     status = incoming.status;
+  } else if (existing.status === "dismissed") {
+    status = "dismissed";
   } else if (REMEDIATION_STATUSES.has(existing.status)) {
     status = existing.status;
   } else {
@@ -91,7 +113,29 @@ function mergeFinding(existing: SecurityFinding | null, incoming: SecurityFindin
   };
 }
 
-async function syncProvider(
+async function ingestFindings(
+  store: SecurityFindingsStore,
+  findings: SecurityFinding[],
+  result: SecurityProviderSyncResult,
+  seen: Set<string>
+): Promise<SecurityFinding[]> {
+  result.fetched = findings.length;
+  const mergedFindings: SecurityFinding[] = [];
+  for (const incoming of findings) {
+    const existing = await store.findByFingerprint(incoming.fingerprint);
+    const merged = mergeFinding(existing, incoming);
+    const changed = !existing || findingContentKey(existing) !== findingContentKey(merged);
+    await store.upsert(merged);
+    seen.add(merged.fingerprint);
+    if (!existing) result.created += 1;
+    else if (changed) result.updated += 1;
+    else result.unchanged += 1;
+    mergedFindings.push(merged);
+  }
+  return mergedFindings;
+}
+
+async function syncGitHubProvider(
   provider: SecurityAlertProvider,
   options: SyncRepositorySecurityAlertsOptions,
   seen: Set<string>
@@ -114,37 +158,80 @@ async function syncProvider(
   };
   const findings = provider === "dependabot"
     ? await fetchGitHubDependabotAlerts(fetchOptions)
-    : await fetchGitHubCodeScanningAlerts(fetchOptions);
-  result.fetched = findings.length;
+    : provider === "secret-scanning"
+      ? await fetchGitHubSecretScanningAlerts(fetchOptions)
+      : await fetchGitHubCodeScanningAlerts(fetchOptions);
+  return { result, findings: await ingestFindings(options.store, findings, result, seen) };
+}
 
-  const mergedFindings: SecurityFinding[] = [];
-  for (const incoming of findings) {
-    const existing = await options.store.findByFingerprint(incoming.fingerprint);
-    const merged = mergeFinding(existing, incoming);
-    const changed = !existing || findingContentKey(existing) !== findingContentKey(merged);
-    await options.store.upsert(merged);
-    seen.add(merged.fingerprint);
-    if (!existing) result.created += 1;
-    else if (changed) result.updated += 1;
-    else result.unchanged += 1;
-    mergedFindings.push(merged);
+async function ingestSarifFiles(
+  options: SyncRepositorySecurityAlertsOptions,
+  repository: string,
+  seen: Set<string>
+): Promise<{ result: SecurityProviderSyncResult; findings: SecurityFinding[] }> {
+  const result: SecurityProviderSyncResult = {
+    provider: "sarif",
+    fetched: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0
+  };
+  const findings: SecurityFinding[] = [];
+  for (const file of options.sarifFiles ?? []) {
+    const document: unknown = JSON.parse(await readFile(file, "utf8"));
+    findings.push(...parseSarifFindings(document, repository, options.now ? { now: options.now } : {}));
   }
-  return { result, findings: mergedFindings };
+  return { result, findings: await ingestFindings(options.store, findings, result, seen) };
+}
+
+async function runMalwareScan(
+  options: SyncRepositorySecurityAlertsOptions,
+  repository: string,
+  seen: Set<string>
+): Promise<{ result: SecurityProviderSyncResult; findings: SecurityFinding[] }> {
+  const scan = options.malwareScan;
+  const result: SecurityProviderSyncResult = {
+    provider: "malware",
+    fetched: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0
+  };
+  if (!scan) return { result, findings: [] };
+  const providers: MalwareIntelligenceProvider[] = scan.providers ?? (
+    scan.blocklist && scan.blocklist.length > 0
+      ? [new BlocklistMalwareProvider(scan.blocklist)]
+      : []
+  );
+  const inventory = await collectNpmDependencyInventory(scan.root);
+  const findings: SecurityFinding[] = [];
+  for (const provider of providers) {
+    findings.push(...await provider.scan(inventory, { repository, ...(options.now ? { now: options.now } : {}) }));
+  }
+  return { result, findings: await ingestFindings(options.store, findings, result, seen) };
 }
 
 /**
- * Synchronizes GitHub security alerts (Dependabot and/or code scanning) into
- * the findings store. Idempotent: repeated syncs deduplicate on the stable
- * fingerprint and only report real content changes as updates.
+ * Synchronizes GitHub security alerts (Dependabot, code scanning, secret
+ * scanning) plus optional local SARIF documents and dependency malware scans
+ * into the findings store. Idempotent: repeated syncs deduplicate on the
+ * stable fingerprint and only report real content changes as updates.
  *
- * Findings absent from a provider response are reported as `stale` but never
- * auto-dismissed — upstream disappearance alone is not proof of resolution.
+ * Findings absent from a GitHub provider response are reported as `stale` but
+ * never auto-dismissed — upstream disappearance alone is not proof of
+ * resolution.
  */
 export async function syncRepositorySecurityAlerts(
   options: SyncRepositorySecurityAlertsOptions
 ): Promise<SecuritySyncReport> {
-  const providers = options.providers ?? ["dependabot", "code-scanning"];
-  if (providers.length === 0) throw new Error("At least one security alert provider is required.");
+  const providers = options.providers ?? ["dependabot", "code-scanning", "secret-scanning"];
+  const hasLocalWork = (options.sarifFiles?.length ?? 0) > 0 || options.malwareScan !== undefined;
+  if (providers.length === 0 && !hasLocalWork) {
+    throw new Error("At least one security alert provider or local ingestion source is required.");
+  }
+  if (!options.token.trim() && providers.length > 0) {
+    throw new Error("A GitHub access token is required when syncing GitHub alert providers.");
+  }
   const owner = options.owner;
   const repositoryName = options.repository;
   if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repositoryName)) {
@@ -157,21 +244,38 @@ export async function syncRepositorySecurityAlerts(
   const mergedFindings: SecurityFinding[] = [];
   const providerResults: SecurityProviderSyncResult[] = [];
   const errors: string[] = [];
+  let attempted = 0;
+  let failed = 0;
 
-  for (const provider of providers) {
+  const runStep = async (
+    label: string,
+    step: () => Promise<{ result: SecurityProviderSyncResult; findings: SecurityFinding[] }>
+  ): Promise<void> => {
+    attempted += 1;
     try {
-      const synced = await syncProvider(provider, options, seen);
+      const synced = await step();
       providerResults.push(synced.result);
       mergedFindings.push(...synced.findings);
     } catch (error) {
+      failed += 1;
       const message = error instanceof Error ? error.message : String(error);
-      errors.push(`${provider}: ${message}`);
-      providerResults.push({ provider, fetched: 0, created: 0, updated: 0, unchanged: 0, error: message });
+      errors.push(`${label}: ${message}`);
+      providerResults.push({ provider: label, fetched: 0, created: 0, updated: 0, unchanged: 0, error: message });
     }
+  };
+
+  for (const provider of providers) {
+    await runStep(provider, () => syncGitHubProvider(provider, options, seen));
+  }
+  if ((options.sarifFiles?.length ?? 0) > 0) {
+    await runStep("sarif", () => ingestSarifFiles(options, repository, seen));
+  }
+  if (options.malwareScan !== undefined) {
+    await runStep("malware", () => runMalwareScan(options, repository, seen));
   }
 
-  if (providerResults.length > 0 && providerResults.every((result) => result.error !== undefined)) {
-    throw new Error(`All security alert providers failed to sync: ${errors.join("; ")}`);
+  if (attempted > 0 && failed === attempted) {
+    throw new Error(`All security providers failed to sync: ${errors.join("; ")}`);
   }
 
   const syncedSourceNames = new Set(providers.map((provider) => PROVIDER_SOURCE_NAMES[provider]));

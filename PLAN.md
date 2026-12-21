@@ -1,0 +1,137 @@
+# ForgeIQ — AI Security Intelligence & Automated Fix PRs
+
+**Ticket:** AI-powered repository security and code-quality intelligence — continuous vulnerability detection, malicious-dependency identification, GitHub security-alert monitoring, and verified remediation pull requests.
+
+**Governing principle:** Detect deterministically, reason with AI, validate independently, and publish only authorized fixes.
+
+**Architectural decision:** Do not build another AI code-review engine. Extend the existing reviewer, provider adapters, evidence validation, GitHub integration, and durable queue. The expansion moves from `AI code review → findings` to `continuous security intelligence → verified findings → AI remediation → tested fix branch → pull request`.
+
+## Current state
+
+- Repository: TypeScript monorepo (pnpm + turbo), Node.js 22+, v0.2.4
+- Existing foundations: repository intelligence, dependency graph, incremental indexing, AI specialist review (incl. security), deterministic finding validation, OpenAI-compatible model adapters, GitHub App auth, webhook inbox + durable Postgres queue, PR review automation
+- Phase 1 delivered in `ba0840b`: `@forgeiq/security` package + `forgeiq security-sync` CLI
+
+## Phase status
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| Phase 1 — Security foundation (P0) | SEC-001…SEC-007 | ✅ Complete (`ba0840b`) |
+| Phase 2 — Malware & code quality (P1) | SEC-008…SEC-011, QLT-001…QLT-004 | 🔶 In progress |
+| Phase 3 — AI remediation (P1) | AI-001…AI-007 | ⬜ Pending |
+| Phase 4 — Automated fix PRs (P1) | PR-001…PR-007 | ⬜ Pending |
+| Phase 5 — Production readiness (P2) | OPS-001…OPS-007 | ⬜ Pending |
+
+## Phase 1 — Security foundation (DONE)
+
+Delivered:
+
+- `packages/security/src/types.ts` — normalized `SecurityFinding` contract (category, source attribution, severity, confidence, location, evidence, status lifecycle, preserved provider payload)
+- `packages/security/src/fingerprint.ts` — stable SHA-256 fingerprints (`repository | provider | alertId`, ruleId+path+line fallback)
+- `packages/security/src/github-alerts.ts` — Dependabot + code-scanning adapters, pagination, severity/state mapping, injectable fetch
+- `packages/security/src/store.ts` — `SecurityFindingsStore` with InMemory / JSONL / Postgres implementations
+- `packages/security/src/sync.ts` — idempotent sync + reconciliation; upstream-disappeared findings reported stale, never auto-dismissed
+- `packages/security/src/report.ts` — markdown/JSON sync reports
+- CLI: `forgeiq security-sync --owner <o> --repository <r> [--providers …] [--store <path>|postgres]`
+
+Verified: 21 new tests pass; `pnpm build` + `pnpm test` green (20/20 turbo tasks).
+
+## Phase 2 — Malware & code quality (P1) — IN PROGRESS
+
+Delivered so far:
+
+- [x] SEC-011 SARIF 2.1.0 ingestion (`sarif.ts` → `code-security`/`code-quality` findings, ruleIndex resolution, `security-severity` + level mapping, VCS commit attribution)
+- [x] Secret scanning alerts adapter (`github:secret-scanning`, validity→confidence, `secret` category)
+- [x] SEC-008 Malware intelligence provider interface (`MalwareIntelligenceProvider`)
+- [x] SEC-009 `BlocklistMalwareProvider` + npm manifest inventory (`malware.ts`, node_modules/dist skipped)
+- [x] Local ingestion wired into `security-sync`: `--sarif <files>`, `--malware [--blocklist <json>]`, `--providers none` for local-only runs
+- [x] Human `dismissed` status is now sticky across syncs
+
+Remaining:
+
+- [ ] SEC-010 SBOM / dependency inventory integration (CycloneDX/SPDX export of collected inventory)
+- [ ] External malware/threat-intel feed providers (OSV malware records, registry advisories) — interface ready, feeds not integrated
+- [ ] QLT-001 Audit existing deterministic quality rules — **done**: `reviewer/src/rules.ts` has 9 TS-compiler-API rules (5 security, 1 reliability, 2 maintainability, 1 correctness); no ESLint/Ruff/Clippy adapters, no duplication/dead-code/complexity metrics
+- [ ] QLT-002 Scanner adapter contracts (ESLint, Ruff, Clippy, …)
+- [ ] QLT-003 Quality metrics and trend reporting
+- [ ] QLT-004 Security and quality policy gates
+
+**Exit criteria:** reproducible security and quality findings with source evidence.
+
+## Phase 3 — AI remediation (P1)
+
+- [ ] AI-001 Remediation contracts and state machine
+- [ ] AI-002 Finding-to-remediation planning
+- [ ] AI-003 Minimal patch generation (reuse model router + specialist review)
+- [ ] AI-004 Isolated execution environment (never run repo code in privileged worker)
+- [ ] AI-005 Test/scanner validation of patches
+- [ ] AI-006 Independent patch review
+- [ ] AI-007 Remediation approval policies
+
+**Exit criteria:** generated patches reproducible, validated, traceable to an original finding.
+
+## Phase 4 — Automated fix PRs (P1)
+
+- [ ] PR-001 GitHub branch creation
+- [ ] PR-002 Commit publication
+- [ ] PR-003 Fix PR creation (evidence + validation results in description)
+- [ ] PR-004 PR descriptions and finding references
+- [ ] PR-005 CI/check result integration
+- [ ] PR-006 Stale-commit and duplicate-PR protection
+- [ ] PR-007 Merged/resolved finding tracking
+
+**Exit criteria:** verified fix published as PR; never autonomously merged.
+
+## Phase 5 — Production readiness (P2)
+
+- [ ] OPS-001 Security sync monitoring
+- [ ] OPS-002 Remediation audit logs
+- [ ] OPS-003 Retry/recovery/dead-letter handling
+- [ ] OPS-004 Tenant/repository permission isolation
+- [ ] OPS-005 Cost and execution budgets
+- [ ] OPS-006 End-to-end GitHub App acceptance tests
+- [ ] OPS-007 Security and AI remediation benchmarks
+
+## Trust boundaries (mandatory for Phases 3–4)
+
+1. Isolated execution for untrusted repository code — containers, not just timeouts
+2. Source files, comments, READMEs, dependency metadata are untrusted AI input
+3. Separate alert-read permissions from branch-write/PR-create permissions
+4. Patch path allowlists; CPU/memory/time/egress limits
+5. No GitHub tokens or model credentials exposed to repository code
+6. Explicit approval for high-risk changes; full audit trail
+7. Remediation bound to original commit SHA; stale patches rejected
+8. **No autonomous merging** — branch protection and human review preserved
+
+## PR generation policy
+
+| Finding | Automated action |
+| --- | --- |
+| Vulnerable dep, safe upgrade | Dependency-update PR |
+| Missing security validation | Code patch PR |
+| Insecure API usage | Minimal remediation PR |
+| Code-quality issue | Quality improvement PR |
+| Confirmed malicious dep | Block retention; propose removal/replacement |
+| Uncertain malware finding | Escalate to human review |
+| Secret exposure | Recommend revocation; never commit replacement secrets |
+
+## Release gates
+
+| Metric | Target |
+| --- | --- |
+| Alert ingestion completeness | 100% of supported fixtures |
+| Duplicate findings | 0 |
+| Source attribution | 100% |
+| Critical finding evidence | 100% |
+| Patch validation | 100% of published fix PRs |
+| Unauthorized PR creation / stale patches / autonomous merges | 0 |
+| Security regression tests | All pass |
+
+Required adversarial scenarios: duplicate webhook delivery, revoked tokens, rate limits, malware false ±, prompt injection via repo content, breaking upgrades, patches introducing new vulns, malicious install scripts, worker crashes mid-remediation, concurrent remediation on same commit, repo drift during patching, failed CI.
+
+## Known follow-ups
+
+- Webhook ingestion of `dependabot_alert` / `code_scanning_alert` / `secret_scanning_alert` events (sync is currently pull-based; push events can reuse the durable queue)
+- GitHub App permission audit: `security_events: read` required for alert APIs; branch-write/PR permissions only needed from Phase 4
+- Install-script/suspicious-behavior heuristics for malware detection (blocklist is name-based only)
+- SARIF findings from dropped `--sarif` inputs are not tracked as stale (local ingestions are opt-in per run)

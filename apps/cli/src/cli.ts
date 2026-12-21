@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { OutputFormat, GitChangeSet, ReviewSeverity } from "@forgeiq/contracts";
@@ -14,7 +14,8 @@ import {
   renderSecuritySyncMarkdown,
   syncRepositorySecurityAlerts,
   type SecurityAlertProvider,
-  type SecurityFindingsStore
+  type SecurityFindingsStore,
+  type MalwareBlocklistEntry
 } from "@forgeiq/security";
 import {
   AnthropicReviewProvider,
@@ -42,6 +43,9 @@ export interface CliOptions {
   coverageReport?: string | undefined;
   providers?: SecurityAlertProvider[];
   store?: string;
+  sarif?: string;
+  blocklist?: string;
+  malware: boolean;
   minSeverity?: ReviewSeverity;
   ai: boolean;
   provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
@@ -65,7 +69,7 @@ const VALUE_OPTIONS = new Set([
   "repo", "base", "head", "format", "out", "max-files", "cache-dir", "owner", "repository", "pull",
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
-  "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store",
+  "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "sarif", "blocklist",
   "provider", "policy"
 ]);
 
@@ -90,7 +94,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     if (!token?.startsWith("--")) throw new Error(`Unexpected argument: ${token ?? ""}`);
     const key = token.slice(2);
     if (["help", "h"].includes(key)) throw new Error("HELP");
-    if (["no-cache", "ai"].includes(key)) {
+    if (["no-cache", "ai", "malware"].includes(key)) {
       if (values.has(key)) throw new Error(`Duplicate flag: --${key}`);
       values.set(key, "true");
       continue;
@@ -122,15 +126,19 @@ export function parseCliArgs(argv: string[]): CliOptions {
 
   let providers: SecurityAlertProvider[] | undefined;
   if (values.has("providers")) {
-    const allowed = new Set<SecurityAlertProvider>(["dependabot", "code-scanning"]);
-    providers = values.get("providers")!.split(",").map((item) => item.trim()).filter((item) => item.length > 0)
-      .map((item) => {
-        if (!allowed.has(item as SecurityAlertProvider)) {
-          throw new Error(`--providers entries must be 'dependabot' or 'code-scanning' (got '${item}').`);
-        }
-        return item as SecurityAlertProvider;
-      });
-    if (providers.length === 0) throw new Error("--providers must list at least one provider.");
+    if (values.get("providers")!.trim() === "none") {
+      providers = [];
+    } else {
+      const allowed = new Set<SecurityAlertProvider>(["dependabot", "code-scanning", "secret-scanning"]);
+      providers = values.get("providers")!.split(",").map((item) => item.trim()).filter((item) => item.length > 0)
+        .map((item) => {
+          if (!allowed.has(item as SecurityAlertProvider)) {
+            throw new Error(`--providers entries must be 'dependabot', 'code-scanning', 'secret-scanning', or 'none' (got '${item}').`);
+          }
+          return item as SecurityAlertProvider;
+        });
+      if (providers.length === 0) throw new Error("--providers must list at least one provider.");
+    }
   }
   if (commandToken === "security-sync" && (!values.get("owner") || !values.get("repository"))) {
     throw new Error("The security-sync command requires --owner and --repository.");
@@ -221,6 +229,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
     coverageReport: values.get("coverage-report") ?? undefined,
     ...(providers ? { providers } : {}),
     ...(values.get("store") ? { store: values.get("store")! } : {}),
+    ...(values.get("sarif") ? { sarif: values.get("sarif")! } : {}),
+    ...(values.get("blocklist") ? { blocklist: path.resolve(values.get("blocklist")!) } : {}),
+    malware: values.has("malware"),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
@@ -239,7 +250,7 @@ function helpText(): string {
     "  forgeiq review [--repo <path>] [--base <ref> --head <ref>] [--ai --model <model>] [--api-key-env OPENAI_API_KEY] [--base-url <url>] [--max-model-calls 1..5]",
     "  forgeiq github-pr --owner <owner> --repository <repo> --pull <number> [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "  forgeiq coverage [--coverage-report <path>]",
-    "  forgeiq security-sync --owner <owner> --repository <repo> [--providers dependabot,code-scanning] [--store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
+    "  forgeiq security-sync --owner <owner> --repository <repo> [--providers dependabot,code-scanning,secret-scanning] [--sarif <file[,file...]>] [--malware [--blocklist <json>]] [--store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "",
     "AI review configuration:",
     "  --ai                       Enable live specialist model review (off by default).",
@@ -262,7 +273,10 @@ function helpText(): string {
     "  --coverage-report <path>   Path to coverage report (LCOV or Istanbul JSON).",
     "",
     "Security sync configuration:",
-    "  --providers <list>         Comma-separated alert providers: dependabot, code-scanning (default both).",
+    "  --providers <list>         Comma-separated alert providers: dependabot, code-scanning, secret-scanning (default all).",
+    "  --sarif <paths>            Comma-separated SARIF 2.1.0 files to ingest as findings.",
+    "  --malware                  Scan package.json dependency manifests for blocklisted malicious packages.",
+    "  --blocklist <path>         JSON array of malicious-package entries used with --malware.",
     "  --store <path>             JSONL findings store path, or 'postgres' to use FORGEIQ_POSTGRES_URL.",
     "",
     "Architecture policies:",
@@ -296,16 +310,45 @@ async function createSecurityFindingsStore(storeOption: string | undefined): Pro
 
 async function run(options: CliOptions): Promise<void> {
   if (options.command === "security-sync") {
-    const token = process.env[options.tokenEnv];
-    if (!token) throw new Error(`Environment variable ${options.tokenEnv} is not set.`);
+    const githubProviders = options.providers ?? ["dependabot", "code-scanning", "secret-scanning"];
+    const hasLocalWork = Boolean(options.sarif) || options.malware;
+    const token = githubProviders.length > 0 ? process.env[options.tokenEnv] : undefined;
+    if (githubProviders.length > 0 && !token) {
+      throw new Error(`Environment variable ${options.tokenEnv} is not set.`);
+    }
+    if (githubProviders.length === 0 && !hasLocalWork) {
+      throw new Error("security-sync with --providers none requires --sarif and/or --malware.");
+    }
     const store = await createSecurityFindingsStore(options.store);
     try {
+      let blocklist: MalwareBlocklistEntry[] | undefined;
+      if (options.blocklist) {
+        const parsed: unknown = JSON.parse(await readFile(options.blocklist, "utf8"));
+        if (!Array.isArray(parsed) || parsed.some((entry) => typeof entry !== "object" || entry === null || typeof (entry as { name?: unknown }).name !== "string")) {
+          throw new Error("--blocklist must point to a JSON array of { name, ecosystem?, severity?, reason?, reference? } entries.");
+        }
+        blocklist = parsed as MalwareBlocklistEntry[];
+      }
+      const sarifFiles = options.sarif
+        ?.split(",")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+        .map((item) => path.resolve(item));
       const report = await syncRepositorySecurityAlerts({
         owner: options.owner!,
         repository: options.repository!,
-        token,
+        token: token ?? "",
         store,
-        ...(options.providers ? { providers: options.providers } : {})
+        ...(options.providers ? { providers: options.providers } : {}),
+        ...(sarifFiles && sarifFiles.length > 0 ? { sarifFiles } : {}),
+        ...(options.malware
+          ? {
+              malwareScan: {
+                root: options.repo,
+                ...(blocklist && blocklist.length > 0 ? { blocklist } : {})
+              }
+            }
+          : {})
       });
       const output = options.format === "json"
         ? `${JSON.stringify(report, null, 2)}\n`

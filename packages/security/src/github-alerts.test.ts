@@ -3,8 +3,10 @@ import { describe, it } from "node:test";
 import {
   fetchGitHubCodeScanningAlerts,
   fetchGitHubDependabotAlerts,
+  fetchGitHubSecretScanningAlerts,
   mapCodeScanningAlert,
-  mapDependabotAlert
+  mapDependabotAlert,
+  mapSecretScanningAlert
 } from "./github-alerts.js";
 import type { GitHubAlertFetch } from "./github-alerts.js";
 
@@ -172,6 +174,49 @@ describe("fetchGitHubDependabotAlerts", () => {
     await assert.rejects(() =>
       fetchGitHubDependabotAlerts({ owner: "o", repository: "r", token: "  " })
     );
+  });
+});
+
+describe("secret scanning alerts", () => {
+  const secretAlert = {
+    number: 11,
+    state: "open",
+    secret_type: "github_personal_access_token",
+    secret_type_display_name: "GitHub Personal Access Token",
+    validity: "active",
+    resolution: null,
+    html_url: "https://github.com/o/r/security/secret-scanning/11",
+    created_at: "2025-12-01T00:00:00Z",
+    updated_at: "2025-12-02T00:00:00Z"
+  };
+
+  it("maps secret alerts to secret-category findings", () => {
+    const finding = mapSecretScanningAlert(secretAlert, "o/r", NOW);
+    assert.equal(finding.category, "secret");
+    assert.equal(finding.severity, "high");
+    assert.equal(finding.confidence, 0.95);
+    assert.equal(finding.status, "open");
+    assert.equal(finding.evidence.ruleId, "github_personal_access_token");
+    assert.match(finding.title, /Personal Access Token/);
+  });
+
+  it("maps resolved state and lowers confidence for inactive secrets", () => {
+    const resolved = mapSecretScanningAlert({ ...secretAlert, state: "resolved", validity: "inactive" }, "o/r", NOW);
+    assert.equal(resolved.status, "resolved");
+    assert.equal(resolved.confidence, 0.4);
+  });
+
+  it("fetches secret scanning alerts with pagination", async () => {
+    const { fetch, calls } = mockFetch([[secretAlert]]);
+    const findings = await fetchGitHubSecretScanningAlerts({
+      owner: "o",
+      repository: "r",
+      token: "t",
+      fetch,
+      now: NOW
+    });
+    assert.equal(findings.length, 1);
+    assert.match(calls[0]!, /\/secret-scanning\/alerts\?per_page=100&page=1/);
   });
 });
 

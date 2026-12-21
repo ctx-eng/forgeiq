@@ -63,6 +63,7 @@ const defaultFetch: GitHubAlertFetch = async (url, init) => globalThis.fetch(url
 function mapAlertState(state: unknown): SecurityFindingStatus {
   switch (state) {
     case "fixed":
+    case "resolved":
       return "resolved";
     case "dismissed":
     case "auto_dismissed":
@@ -247,6 +248,81 @@ export async function fetchGitHubDependabotAlerts(
   const path = `/repos/${encodeURIComponent(context.repositoryFullName.split("/")[0]!)}/${encodeURIComponent(context.repositoryFullName.split("/")[1]!)}/dependabot/alerts`;
   const rawAlerts = await fetchAlertPages(context, path);
   return rawAlerts.map((alert) => mapDependabotAlert(alert, context.repositoryFullName, context.now));
+}
+
+// ---------------------------------------------------------------------------
+// Secret scanning alerts
+// ---------------------------------------------------------------------------
+
+function mapSecretValidity(value: unknown): number {
+  switch (value) {
+    case "active":
+      return 0.95;
+    case "inactive":
+      return 0.4;
+    default:
+      return 0.75;
+  }
+}
+
+export function mapSecretScanningAlert(raw: unknown, repository: string, now = new Date()): SecurityFinding {
+  if (!isRecord(raw)) throw new Error("GitHub secret scanning alert entry is invalid.");
+  const number = raw.number;
+  if (!Number.isSafeInteger(number) || (number as number) < 1) {
+    throw new Error("GitHub secret scanning alert is missing a valid number.");
+  }
+  const alertNumber = number as number;
+  const secretType = stringOrNull(raw.secret_type);
+  const displayName = stringOrNull(raw.secret_type_display_name) ?? secretType ?? "unknown";
+  const htmlUrl = stringOrNull(raw.html_url);
+  const fingerprint = computeSecurityFindingFingerprint({
+    repository,
+    provider: "github:secret-scanning",
+    alertId: String(alertNumber)
+  });
+  const nowIso = now.toISOString();
+  const resolution = stringOrNull(raw.resolution);
+  return {
+    id: `secret-scanning:${repository}:${alertNumber}`,
+    fingerprint,
+    repository,
+    commitSha: null,
+    category: "secret",
+    source: {
+      provider: "github:secret-scanning",
+      alertId: String(alertNumber),
+      ...(htmlUrl ? { externalUrl: htmlUrl } : {})
+    },
+    severity: "high",
+    confidence: mapSecretValidity(raw.validity),
+    title: `Exposed secret: ${displayName}`,
+    description:
+      `GitHub secret scanning detected a ${displayName} credential in this repository. ` +
+      "Rotate or revoke the credential; ForgeIQ never commits replacement secrets.",
+    evidence: {
+      ...(secretType ? { ruleId: secretType } : {}),
+      references: htmlUrl ? [htmlUrl] : []
+    },
+    status: mapAlertState(raw.state),
+    payload: {
+      ...(isRecord(raw) ? raw : {}),
+      ...(resolution ? { forgeiq_resolution: resolution } : {})
+    },
+    createdAt: isoOrNow(raw.created_at, now),
+    updatedAt: isoOrNow(raw.updated_at, now),
+    lastSeenAt: nowIso
+  };
+}
+
+/** Fetches all secret scanning alerts for a repository and normalizes them. */
+export async function fetchGitHubSecretScanningAlerts(
+  options: FetchGitHubSecurityAlertsOptions
+): Promise<SecurityFinding[]> {
+  const context = alertContext(options);
+  const [owner, name] = context.repositoryFullName.split("/") as [string, string];
+  const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/secret-scanning/alerts`;
+  const rawAlerts = await fetchAlertPages(context, path);
+  return rawAlerts.map((alert) => mapSecretScanningAlert(alert, context.repositoryFullName, context.now));
 }
 
 // ---------------------------------------------------------------------------

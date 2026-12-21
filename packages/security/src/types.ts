@@ -16,7 +16,7 @@ export type SecurityFindingStatus =
   | "resolved"
   | "dismissed";
 
-export type SecurityAlertProvider = "dependabot" | "code-scanning";
+export type SecurityAlertProvider = "dependabot" | "code-scanning" | "secret-scanning";
 
 export interface SecurityFindingSource {
   /** Provider identifier, e.g. "github:dependabot" or "github:code-scanning". */
@@ -71,7 +71,8 @@ export interface StaleSecurityFinding {
 }
 
 export interface SecurityProviderSyncResult {
-  provider: SecurityAlertProvider;
+  /** Provider identifier — a SecurityAlertProvider name or a local ingestion label (e.g. "sarif", "malware"). */
+  provider: string;
   fetched: number;
   created: number;
   updated: number;

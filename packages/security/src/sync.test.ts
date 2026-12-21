@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import type { GitHubAlertFetch } from "./github-alerts.js";
 import { InMemorySecurityFindingsStore } from "./store.js";
@@ -151,7 +154,10 @@ describe("syncRepositorySecurityAlerts", () => {
       if (url.includes("/dependabot/alerts")) {
         return { ok: false, status: 403, json: async () => ({}) };
       }
-      return { ok: true, status: 200, json: async () => [codeScanningPayload(3)] };
+      if (url.includes("/code-scanning/alerts")) {
+        return { ok: true, status: 200, json: async () => [codeScanningPayload(3)] };
+      }
+      return { ok: true, status: 200, json: async () => [] };
     };
     const report = await syncRepositorySecurityAlerts({
       owner: "o",
@@ -179,5 +185,78 @@ describe("syncRepositorySecurityAlerts", () => {
         now: NOW
       })
     );
+  });
+
+  it("keeps human-dismissed findings dismissed across syncs", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const { fetch } = routerFetch({
+      dependabot: [[dependabotPayload(4)]],
+      "code-scanning": [[]]
+    });
+    const options = { owner: "o", repository: "r", token: "t", fetch, store, now: NOW };
+    const first = await syncRepositorySecurityAlerts(options);
+    await store.updateStatus(first.findings[0]!.fingerprint, "dismissed");
+    const second = await syncRepositorySecurityAlerts(options);
+    assert.equal(second.findings[0]?.status, "dismissed");
+  });
+
+  it("ingests SARIF files as local findings", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const dir = await mkdtemp(path.join(tmpdir(), "forgeiq-sarif-"));
+    try {
+      const sarifPath = path.join(dir, "results.sarif");
+      await writeFile(sarifPath, JSON.stringify({
+        version: "2.1.0",
+        runs: [{
+          tool: { driver: { name: "TestTool", rules: [{ id: "sec/one", properties: { categories: ["security"] } }] } },
+          results: [{
+            ruleId: "sec/one",
+            level: "error",
+            message: { text: "bad" },
+            locations: [{ physicalLocation: { artifactLocation: { uri: "a.ts" }, region: { startLine: 1 } } }]
+          }]
+        }]
+      }));
+      const { fetch } = routerFetch({ dependabot: [[]], "code-scanning": [[]] });
+      const report = await syncRepositorySecurityAlerts({
+        owner: "o",
+        repository: "r",
+        token: "t",
+        fetch,
+        store,
+        sarifFiles: [sarifPath],
+        now: NOW
+      });
+      const sarif = report.providers.find((p) => p.provider === "sarif");
+      assert.equal(sarif?.created, 1);
+      assert.equal(report.findings[0]?.category, "code-security");
+      assert.equal(report.findings[0]?.source.provider, "sarif:TestTool");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs the malware blocklist scan against local manifests", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    const dir = await mkdtemp(path.join(tmpdir(), "forgeiq-mal-"));
+    try {
+      await writeFile(path.join(dir, "package.json"), JSON.stringify({ dependencies: { "evil-pkg": "1.0.0" } }));
+      const { fetch } = routerFetch({ dependabot: [[]], "code-scanning": [[]] });
+      const report = await syncRepositorySecurityAlerts({
+        owner: "o",
+        repository: "r",
+        token: "t",
+        fetch,
+        store,
+        providers: ["dependabot"],
+        malwareScan: { root: dir, blocklist: [{ name: "evil-pkg", severity: "critical" }] },
+        now: NOW
+      });
+      const malware = report.providers.find((p) => p.provider === "malware");
+      assert.equal(malware?.created, 1);
+      assert.equal(report.findings.find((f) => f.category === "malware")?.severity, "critical");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
