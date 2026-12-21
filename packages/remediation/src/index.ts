@@ -32,3 +32,6 @@ export type { IndependentReviewContext } from "./review.js";
 
 export { runRemediationPipeline } from "./pipeline.js";
 export type { RemediationPipelineResult, RunRemediationOptions } from "./pipeline.js";
+
+export { buildRemediationBatchReport, jobToJson, renderRemediationBatchMarkdown } from "./report.js";
+export type { RemediationBatchReport } from "./report.js";

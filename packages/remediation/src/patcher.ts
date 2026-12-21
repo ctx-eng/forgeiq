@@ -55,9 +55,14 @@ export function bumpDependencyRange(
     const matches = [...body.matchAll(entryPattern)];
     if (matches.length !== 1) continue; // absent or ambiguous — try next section
     const match = matches[0]!;
+    const oldRange = match[2]!;
+    // Preserve a leading range operator (^, ~, >=, etc.) when the old range is
+    // semver-like; otherwise pin the exact fixed version.
+    const prefixMatch = /^([~^]|>=|<=|>|<|=)?\s*v?\d/.exec(oldRange);
+    const replacement = prefixMatch ? `${prefixMatch[1] ?? ""}${newRange}` : newRange;
     const absoluteStart = sectionStart + match.index! + match[1]!.length;
-    const absoluteEnd = absoluteStart + match[2]!.length;
-    return manifestText.slice(0, absoluteStart) + newRange + manifestText.slice(absoluteEnd);
+    const absoluteEnd = absoluteStart + oldRange.length;
+    return manifestText.slice(0, absoluteStart) + replacement + manifestText.slice(absoluteEnd);
   }
   return null;
 }

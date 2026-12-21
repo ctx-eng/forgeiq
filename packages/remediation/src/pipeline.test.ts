@@ -59,9 +59,9 @@ describe("bumpDependencyRange", () => {
     const updated = bumpDependencyRange(MANIFEST, "lodash", "4.17.21");
     assert.ok(updated);
     const parsed = JSON.parse(updated!) as { dependencies: Record<string, string> };
-    assert.equal(parsed.dependencies.lodash, "4.17.21");
+    assert.equal(parsed.dependencies.lodash, "^4.17.21");
     assert.equal(parsed.dependencies.react, "^18.0.0");
-    assert.ok(updated!.includes('"lodash": "4.17.21"'));
+    assert.ok(updated!.includes('"lodash": "^4.17.21"'));
   });
 
   it("returns null for absent packages", () => {
@@ -92,7 +92,7 @@ describe("runRemediationPipeline", () => {
     assert.equal(result.job.patch?.generator, "deterministic:dependency-bump");
     assert.equal(result.job.patch?.metadata?.dependencyName, "lodash");
     const patched = JSON.parse(result.job.patch!.files[0]!.content) as { dependencies: Record<string, string> };
-    assert.equal(patched.dependencies.lodash, "4.17.21");
+    assert.equal(patched.dependencies.lodash, "^4.17.21");
     assert.equal(result.job.review?.passed, true);
     assert.equal(result.job.plan?.requiresApproval, true);
   });

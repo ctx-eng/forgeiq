@@ -116,6 +116,15 @@ function dependencyMap(manifest: Record<string, unknown>): Map<string, string> {
   return map;
 }
 
+/** True when a manifest range resolves to exactly the expected version,
+ * allowing a preserved range operator prefix (^, ~, >=, ...) as produced by
+ * the dependency-bump generator. */
+function rangeMatchesVersion(range: string, version: string): boolean {
+  if (range === version) return true;
+  const prefixMatch = /^([~^]|>=|<=|>|<|=)?\s*v?\d/.exec(range);
+  return prefixMatch !== null && range === `${prefixMatch[1] ?? ""}${version}`;
+}
+
 function verifyDependencyScope(patch: GeneratedPatch, baseFiles: Record<string, string>): string[] {
   const violations: string[] = [];
   const expectedName = patch.metadata?.dependencyName;
@@ -144,7 +153,7 @@ function verifyDependencyScope(patch: GeneratedPatch, baseFiles: Record<string, 
       if (beforeDeps.get(name) === range) continue;
       if (name !== expectedName) {
         violations.push(`${file.path}: unexpected dependency '${name}' changed`);
-      } else if (range !== expectedVersion) {
+      } else if (!rangeMatchesVersion(range, expectedVersion)) {
         violations.push(`${file.path}: '${name}' bumped to '${range}', expected '${expectedVersion}'`);
       }
     }

@@ -21,6 +21,11 @@ import {
   type MalwareBlocklistEntry
 } from "@forgeiq/security";
 import {
+  buildRemediationBatchReport,
+  renderRemediationBatchMarkdown,
+  runRemediationPipeline
+} from "@forgeiq/remediation";
+import {
   AnthropicReviewProvider,
   GeminiReviewProvider,
   OpenAICompatibleReviewProvider,
@@ -30,7 +35,7 @@ import {
 } from "@forgeiq/reviewer";
 
 export interface CliOptions {
-  command: "scan" | "analyze" | "review" | "github-pr" | "coverage" | "security-sync";
+  command: "scan" | "analyze" | "review" | "github-pr" | "coverage" | "security-sync" | "security-remediate";
   repo: string;
   base?: string;
   head?: string;
@@ -50,6 +55,7 @@ export interface CliOptions {
   eslint?: string;
   sbom?: string;
   gateSeverity?: ReviewSeverity;
+  finding?: string;
   blocklist?: string;
   malware: boolean;
   minSeverity?: ReviewSeverity;
@@ -76,7 +82,7 @@ const VALUE_OPTIONS = new Set([
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
   "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "sarif", "blocklist",
-  "eslint", "sbom", "gate-severity",
+  "eslint", "sbom", "gate-severity", "finding",
   "provider", "policy"
 ]);
 
@@ -91,8 +97,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
   const args = argv.filter((arg) => arg !== "--");
   const commandToken = args[0] ?? "help";
   if (commandToken === "help" || commandToken === "--help" || commandToken === "-h") throw new Error("HELP");
-  if (commandToken !== "scan" && commandToken !== "analyze" && commandToken !== "review" && commandToken !== "github-pr" && commandToken !== "coverage" && commandToken !== "security-sync") {
-    throw new Error(`Unknown command: ${commandToken}. Expected 'scan', 'analyze', 'review', 'github-pr', 'coverage', or 'security-sync'.`);
+  if (!["scan", "analyze", "review", "github-pr", "coverage", "security-sync", "security-remediate"].includes(commandToken)) {
+    throw new Error(`Unknown command: ${commandToken}. Expected 'scan', 'analyze', 'review', 'github-pr', 'coverage', 'security-sync', or 'security-remediate'.`);
   }
 
   const values = new Map<string, string>();
@@ -147,8 +153,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
       if (providers.length === 0) throw new Error("--providers must list at least one provider.");
     }
   }
-  if (commandToken === "security-sync" && (!values.get("owner") || !values.get("repository"))) {
-    throw new Error("The security-sync command requires --owner and --repository.");
+  if ((commandToken === "security-sync" || commandToken === "security-remediate") && (!values.get("owner") || !values.get("repository"))) {
+    throw new Error(`The ${commandToken} command requires --owner and --repository.`);
   }
   const minSeverityValue = values.get("min-severity");
   const allowedSeverities = new Set<ReviewSeverity>(["critical", "high", "medium", "low", "info"]);
@@ -207,7 +213,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   const owner = values.get("owner");
   const repository = values.get("repository");
   return {
-    command: commandToken,
+    command: commandToken as CliOptions["command"],
     repo: path.resolve(values.get("repo") ?? process.cwd()),
     ...(base ? { base } : {}),
     ...(head ? { head } : {}),
@@ -243,6 +249,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     ...(values.get("eslint") ? { eslint: values.get("eslint")! } : {}),
     ...(values.get("sbom") ? { sbom: path.resolve(values.get("sbom")!) } : {}),
     ...(gateSeverityValue ? { gateSeverity: gateSeverityValue as ReviewSeverity } : {}),
+    ...(values.get("finding") ? { finding: values.get("finding")! } : {}),
     ...(values.get("blocklist") ? { blocklist: path.resolve(values.get("blocklist")!) } : {}),
     malware: values.has("malware"),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
@@ -264,6 +271,7 @@ function helpText(): string {
     "  forgeiq github-pr --owner <owner> --repository <repo> --pull <number> [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "  forgeiq coverage [--coverage-report <path>]",
     "  forgeiq security-sync --owner <owner> --repository <repo> [--providers dependabot,code-scanning,secret-scanning|none] [--sarif <file[,file...]>] [--eslint <file[,file...]>] [--malware [--blocklist <json>]] [--sbom <path>] [--gate-severity <sev>] [--store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
+    "  forgeiq security-remediate --owner <owner> --repository <repo> [--repo <checkout>] [--finding <fingerprint>] [--store <path>|postgres] [--format markdown|json] [--out <path>]",
     "",
     "AI review configuration:",
     "  --ai                       Enable live specialist model review (off by default).",
@@ -294,6 +302,10 @@ function helpText(): string {
     "  --sbom <path>              Write a CycloneDX 1.5 SBOM of npm dependencies to this path.",
     "  --gate-severity <sev>      Fail (exit 1) when open findings at or above this severity exist.",
     "  --store <path>             JSONL findings store path, or 'postgres' to use FORGEIQ_POSTGRES_URL.",
+    "",
+    "Remediation configuration:",
+    "  --finding <fingerprint>    Remediate a single finding (default: all open dependency findings).",
+    "  security-remediate runs the validation pipeline only — it never creates branches or PRs.",
     "",
     "Architecture policies:",
     "  --policy <path>            JSON policy document (version 1) evaluated against the repository graph.",
@@ -391,6 +403,53 @@ async function run(options: CliOptions): Promise<void> {
       if (report.gate && !report.gate.passed) {
         process.exitCode = 1;
       }
+    } finally {
+      await store.close?.();
+    }
+    return;
+  }
+
+  if (options.command === "security-remediate") {
+    const store = await createSecurityFindingsStore(options.store);
+    try {
+      const repository = `${options.owner}/${options.repository}`;
+      const stored = await store.listByRepository(repository);
+      const candidates = stored.filter((finding) =>
+        (finding.status === "open" || finding.status === "triaged")
+        && finding.category === "dependency"
+        && typeof finding.evidence.fixedVersion === "string"
+        && (!options.finding || finding.fingerprint === options.finding)
+      );
+      if (options.finding && candidates.length === 0) {
+        throw new Error(`Finding '${options.finding}' was not found or is not an open dependency finding with a fixed version.`);
+      }
+      if (candidates.length === 0) {
+        process.stdout.write(`No remediable dependency findings for ${repository}.\n`);
+        return;
+      }
+      const inventory = await collectNpmDependencyInventory(options.repo);
+      const manifestPaths = [...new Set(inventory.flatMap((m) => m.dependencies.map((d) => d.manifestPath)))];
+      const files: Record<string, string> = {};
+      for (const manifestPath of manifestPaths) {
+        files[manifestPath] = await readFile(path.join(options.repo, manifestPath), "utf8");
+      }
+      const results = [];
+      for (const finding of candidates) {
+        results.push(await runRemediationPipeline(finding, {
+          repository,
+          headCommitSha: null,
+          files,
+          validation: { baseFiles: files }
+        }));
+      }
+      const report = buildRemediationBatchReport(repository, results);
+      const output = options.format === "json"
+        ? `${JSON.stringify({ report, jobs: results.map((r) => r.job) }, null, 2)}\n`
+        : renderRemediationBatchMarkdown(report);
+      if (options.out) {
+        await writeFile(options.out, output, "utf8");
+        process.stdout.write(`Wrote ${options.format} remediation report to ${options.out}\n`);
+      } else process.stdout.write(output);
     } finally {
       await store.close?.();
     }

@@ -68,10 +68,11 @@ Delivered (`@forgeiq/remediation` package):
 - [x] AI-001 Remediation contracts + strict state machine (`planned → patch-generated → validating → validated → approved → published`, plus `failed`/`rejected`/`escalated`)
 - [x] AI-007 Remediation policy implementing the PR-generation table (malware/secret always escalate; dep bumps allowed; code patches off by default; path allowlist + size limits; approval required for all)
 - [x] AI-002 Finding→remediation planner (`planRemediation`, deterministic, side-effect free)
-- [x] AI-003 `PatchGenerator` interface + deterministic dependency-bump generator (format-preserving manifest rewrite, fixedVersion from advisory evidence)
+- [x] AI-003 `PatchGenerator` interface + deterministic dependency-bump generator (format-preserving manifest rewrite, fixedVersion from advisory evidence, range-operator prefix preserved — `^4.17.20` → `^4.17.21`)
 - [x] AI-005 Deterministic patch validation (non-empty, size, path allowlist, manifest parseability, dependency-scope verification against base files)
 - [x] AI-006 Independent review pass (fingerprint linkage, state, validation-gate re-check)
 - [x] Pipeline orchestration `runRemediationPipeline` → jobs stop at `validated`, never publish/merge
+- [x] Batch reporting (`buildRemediationBatchReport`, markdown + JSON) and `forgeiq security-remediate` CLI command (dependency findings from the findings store → validated patches; `--finding` for single runs). Verified end-to-end against a fixture checkout.
 
 Remaining:
 
@@ -79,7 +80,7 @@ Remaining:
 - [ ] AI-004 Isolated execution environment for repo code/tests (containers — process timeouts are not a boundary)
 - [ ] Test/lint/typecheck execution during validation (needs sandbox first)
 - [ ] Lockfile regeneration in patches (currently manifest-only bumps)
-- [ ] CLI/worker wiring to run pipelines from stored findings
+- [ ] Remediation job persistence + worker wiring (currently CLI runs pipelines in-memory; Postgres jobs for durable state needed before Phase 4)
 
 ## Phase 4 — Automated fix PRs (P1)
 
