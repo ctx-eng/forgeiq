@@ -73,6 +73,7 @@ Delivered (`@forgeiq/remediation` package):
 - [x] AI-006 Independent review pass (fingerprint linkage, state, validation-gate re-check)
 - [x] Pipeline orchestration `runRemediationPipeline` → jobs stop at `validated`, never publish/merge
 - [x] Batch reporting (`buildRemediationBatchReport`, markdown + JSON) and `forgeiq security-remediate` CLI command (dependency findings from the findings store → validated patches; `--finding` for single runs). Verified end-to-end against a fixture checkout.
+- [x] Durable remediation job store (`RemediationJobStore`: InMemory/JSONL/Postgres `remediation_jobs` table) + `--job-store` CLI option; validated findings transition to `fix-validated`; re-runs skip already-remediated findings
 
 Remaining:
 
@@ -80,7 +81,7 @@ Remaining:
 - [ ] AI-004 Isolated execution environment for repo code/tests (containers — process timeouts are not a boundary)
 - [ ] Test/lint/typecheck execution during validation (needs sandbox first)
 - [ ] Lockfile regeneration in patches (currently manifest-only bumps)
-- [ ] Remediation job persistence + worker wiring (currently CLI runs pipelines in-memory; Postgres jobs for durable state needed before Phase 4)
+- [ ] Worker integration: run remediation pipelines from the durable queue instead of CLI-only
 
 ## Phase 4 — Automated fix PRs (P1)
 

@@ -35,3 +35,10 @@ export type { RemediationPipelineResult, RunRemediationOptions } from "./pipelin
 
 export { buildRemediationBatchReport, jobToJson, renderRemediationBatchMarkdown } from "./report.js";
 export type { RemediationBatchReport } from "./report.js";
+
+export {
+  InMemoryRemediationJobStore,
+  JsonlRemediationJobStore,
+  PostgresRemediationJobStore
+} from "./job-store.js";
+export type { RemediationJobStore, PgPoolLike } from "./job-store.js";

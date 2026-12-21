@@ -22,8 +22,12 @@ import {
 } from "@forgeiq/security";
 import {
   buildRemediationBatchReport,
+  InMemoryRemediationJobStore,
+  JsonlRemediationJobStore,
+  PostgresRemediationJobStore,
   renderRemediationBatchMarkdown,
-  runRemediationPipeline
+  runRemediationPipeline,
+  type RemediationJobStore
 } from "@forgeiq/remediation";
 import {
   AnthropicReviewProvider,
@@ -51,6 +55,7 @@ export interface CliOptions {
   coverageReport?: string | undefined;
   providers?: SecurityAlertProvider[];
   store?: string;
+  jobStore?: string;
   sarif?: string;
   eslint?: string;
   sbom?: string;
@@ -81,7 +86,7 @@ const VALUE_OPTIONS = new Set([
   "repo", "base", "head", "format", "out", "max-files", "cache-dir", "owner", "repository", "pull",
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
-  "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "sarif", "blocklist",
+  "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "job-store", "sarif", "blocklist",
   "eslint", "sbom", "gate-severity", "finding",
   "provider", "policy"
 ]);
@@ -245,6 +250,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     coverageReport: values.get("coverage-report") ?? undefined,
     ...(providers ? { providers } : {}),
     ...(values.get("store") ? { store: values.get("store")! } : {}),
+    ...(values.get("job-store") ? { jobStore: values.get("job-store")! } : {}),
     ...(values.get("sarif") ? { sarif: values.get("sarif")! } : {}),
     ...(values.get("eslint") ? { eslint: values.get("eslint")! } : {}),
     ...(values.get("sbom") ? { sbom: path.resolve(values.get("sbom")!) } : {}),
@@ -271,7 +277,7 @@ function helpText(): string {
     "  forgeiq github-pr --owner <owner> --repository <repo> --pull <number> [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
     "  forgeiq coverage [--coverage-report <path>]",
     "  forgeiq security-sync --owner <owner> --repository <repo> [--providers dependabot,code-scanning,secret-scanning|none] [--sarif <file[,file...]>] [--eslint <file[,file...]>] [--malware [--blocklist <json>]] [--sbom <path>] [--gate-severity <sev>] [--store <path>|postgres] [--token-env GITHUB_TOKEN] [--format markdown|json] [--out <path>]",
-    "  forgeiq security-remediate --owner <owner> --repository <repo> [--repo <checkout>] [--finding <fingerprint>] [--store <path>|postgres] [--format markdown|json] [--out <path>]",
+    "  forgeiq security-remediate --owner <owner> --repository <repo> [--repo <checkout>] [--finding <fingerprint>] [--store <path>|postgres] [--job-store <path>|postgres] [--format markdown|json] [--out <path>]",
     "",
     "AI review configuration:",
     "  --ai                       Enable live specialist model review (off by default).",
@@ -302,6 +308,7 @@ function helpText(): string {
     "  --sbom <path>              Write a CycloneDX 1.5 SBOM of npm dependencies to this path.",
     "  --gate-severity <sev>      Fail (exit 1) when open findings at or above this severity exist.",
     "  --store <path>             JSONL findings store path, or 'postgres' to use FORGEIQ_POSTGRES_URL.",
+    "  --job-store <path>         JSONL remediation-job store path, 'postgres', or omitted for in-memory.",
     "",
     "Remediation configuration:",
     "  --finding <fingerprint>    Remediate a single finding (default: all open dependency findings).",
@@ -316,24 +323,37 @@ function helpText(): string {
   ].join("\n");
 }
 
+async function createPostgresPool(): Promise<import("pg").Pool> {
+  const connectionString = process.env.FORGEIQ_POSTGRES_URL;
+  if (!connectionString) throw new Error("FORGEIQ_POSTGRES_URL is required when using the postgres store.");
+  const { Pool } = await import("pg");
+  const sslMode = (process.env.FORGEIQ_POSTGRES_SSL ?? "disable").toLowerCase();
+  const ssl = sslMode === "require" || sslMode === "true"
+    ? { rejectUnauthorized: true }
+    : sslMode === "no-verify"
+      ? { rejectUnauthorized: false }
+      : false;
+  return new Pool({ connectionString, ssl });
+}
+
 async function createSecurityFindingsStore(storeOption: string | undefined): Promise<SecurityFindingsStore> {
   const usePostgres = storeOption === "postgres" || (!storeOption && process.env.FORGEIQ_SECURITY_STORE === "postgres");
   if (usePostgres) {
-    const connectionString = process.env.FORGEIQ_POSTGRES_URL;
-    if (!connectionString) throw new Error("FORGEIQ_POSTGRES_URL is required when using the postgres security findings store.");
-    const { Pool } = await import("pg");
-    const sslMode = (process.env.FORGEIQ_POSTGRES_SSL ?? "disable").toLowerCase();
-    const ssl = sslMode === "require" || sslMode === "true"
-      ? { rejectUnauthorized: true }
-      : sslMode === "no-verify"
-        ? { rejectUnauthorized: false }
-        : false;
-    return new PostgresSecurityFindingsStore(new Pool({ connectionString, ssl }));
+    return new PostgresSecurityFindingsStore(await createPostgresPool());
   }
   const storePath = path.resolve(
     storeOption ?? process.env.FORGEIQ_SECURITY_FINDINGS_PATH ?? "./security-findings.jsonl"
   );
   return new JsonlSecurityFindingsStore(storePath);
+}
+
+async function createRemediationJobStore(jobStoreOption: string | undefined): Promise<RemediationJobStore> {
+  const usePostgres = jobStoreOption === "postgres" || (!jobStoreOption && process.env.FORGEIQ_REMEDIATION_STORE === "postgres");
+  if (usePostgres) {
+    return new PostgresRemediationJobStore(await createPostgresPool());
+  }
+  if (!jobStoreOption) return new InMemoryRemediationJobStore();
+  return new JsonlRemediationJobStore(path.resolve(jobStoreOption));
 }
 
 async function run(options: CliOptions): Promise<void> {
@@ -433,14 +453,28 @@ async function run(options: CliOptions): Promise<void> {
       for (const manifestPath of manifestPaths) {
         files[manifestPath] = await readFile(path.join(options.repo, manifestPath), "utf8");
       }
+      const jobStore = await createRemediationJobStore(options.jobStore);
       const results = [];
-      for (const finding of candidates) {
-        results.push(await runRemediationPipeline(finding, {
-          repository,
-          headCommitSha: null,
-          files,
-          validation: { baseFiles: files }
-        }));
+      try {
+        for (const finding of candidates) {
+          const existing = await jobStore.findByFinding(finding.fingerprint);
+          if (!options.finding && existing && ["validated", "approved", "published"].includes(existing.state)) {
+            continue; // already remediated — idempotent re-runs
+          }
+          const result = await runRemediationPipeline(finding, {
+            repository,
+            headCommitSha: null,
+            files,
+            validation: { baseFiles: files }
+          });
+          await jobStore.save(result.job);
+          if (result.outcome === "validated") {
+            await store.updateStatus(finding.fingerprint, "fix-validated", { actor: "forgeiq-remediate" });
+          }
+          results.push(result);
+        }
+      } finally {
+        await jobStore.close?.();
       }
       const report = buildRemediationBatchReport(repository, results);
       const output = options.format === "json"
