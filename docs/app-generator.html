@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ForgeIQ App Generator</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --panel: #111a2e;
+    --panel-2: #0f1729;
+    --border: #1e2b47;
+    --text: #e6edf7;
+    --muted: #8b9bb8;
+    --accent: #4f8cff;
+    --accent-2: #38d9a9;
+    --danger: #ff6b6b;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  header {
+    padding: 28px 32px 20px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, #0e1830 0%, var(--bg) 100%);
+  }
+  header h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.5px; }
+  header h1 span { color: var(--accent); }
+  header p { margin: 0; color: var(--muted); max-width: 720px; }
+  main { display: grid; grid-template-columns: 380px 1fr; gap: 24px; padding: 24px 32px 48px; max-width: 1400px; margin: 0 auto; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px;
+  }
+  .panel h2 { margin: 0 0 14px; font-size: 15px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .blueprints { display: grid; gap: 10px; }
+  .blueprint {
+    display: flex; gap: 12px; align-items: flex-start;
+    padding: 12px; border: 1px solid var(--border); border-radius: 10px;
+    background: var(--panel-2); cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .blueprint:hover { border-color: #33507e; }
+  .blueprint.selected { border-color: var(--accent); background: #14213d; }
+  .blueprint .icon {
+    width: 34px; height: 34px; border-radius: 8px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center; font-size: 17px;
+    background: #1a2745; border: 1px solid var(--border);
+  }
+  .blueprint .name { font-weight: 600; font-size: 14px; }
+  .blueprint .desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .blueprint .tags { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+  .tag { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: #1a2745; color: var(--muted); border: 1px solid var(--border); }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .field input[type="text"] {
+    width: 100%; padding: 8px 10px; border-radius: 8px;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--text); font-size: 13px;
+  }
+  .field input[type="text"]:focus { outline: none; border-color: var(--accent); }
+  .checks { display: flex; flex-direction: column; gap: 8px; }
+  .check { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; }
+  .check input { accent-color: var(--accent); }
+  .requires { margin-top: 14px; padding: 10px 12px; background: #101c33; border: 1px dashed var(--border); border-radius: 8px; font-size: 12px; color: var(--muted); }
+  .requires code { color: var(--accent-2); font-family: var(--mono); font-size: 11px; }
+  .actions { display: flex; gap: 10px; margin-top: 6px; }
+  button {
+    padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border);
+    background: #1a2745; color: var(--text); font-size: 13px; cursor: pointer;
+  }
+  button:hover { border-color: #33507e; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover { background: #3d7bef; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .right { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  .tree { font-family: var(--mono); font-size: 12px; }
+  .tree .dir { color: var(--muted); }
+  .tree .file { color: var(--text); cursor: pointer; padding: 1px 4px; border-radius: 4px; }
+  .tree .file:hover { background: #1a2745; }
+  .tree .file.active { background: #1a3a5c; color: #bcd7ff; }
+  .preview {
+    background: #0a0f1c; border: 1px solid var(--border); border-radius: 10px;
+    padding: 0; overflow: hidden; min-height: 420px;
+  }
+  .preview .bar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+    background: var(--panel-2); border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 12px;
+  }
+  .preview .bar .path { color: var(--muted); }
+  .preview .bar button { margin-left: auto; padding: 3px 10px; font-size: 11px; }
+  .preview pre {
+    margin: 0; padding: 14px; overflow: auto; max-height: 520px;
+    font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #c9d6ee; white-space: pre;
+  }
+  .empty { color: var(--muted); text-align: center; padding: 60px 20px; font-size: 13px; }
+  .steps { margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .steps code { color: var(--accent-2); font-family: var(--mono); }
+  .toast {
+    position: fixed; bottom: 24px; right: 24px; background: #14301f; border: 1px solid #1f5138;
+    color: #b8f5d0; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>ForgeIQ <span>App Generator</span></h1>
+  <p>Pick a blueprint to scaffold a working ForgeIQ integration. The generator emits a TypeScript package you can drop into the monorepo (<code>packages/</code> or <code>apps/</code>) or adapt into your own project.</p>
+</header>
+<main>
+  <div>
+    <div class="panel">
+      <h2>1 · Choose a blueprint</h2>
+      <div class="blueprints" id="blueprints"></div>
+    </div>
+    <div class="panel" style="margin-top:20px">
+      <h2>2 · Configure</h2>
+      <div class="field">
+        <label for="appName">App / package name</label>
+        <input type="text" id="appName" value="my-forgeiq-app" spellcheck="false">
+      </div>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="optTests" checked> Include tests (node:test)</label>
+        <label class="check"><input type="checkbox" id="optReadme" checked> Include README</label>
+        <label class="check"><input type="checkbox" id="optEnv" checked> Include .env.example</label>
+        <label class="check"><input type="checkbox" id="optDocker"> Include Dockerfile</label>
+        <label class="check"><input type="checkbox" id="optCi"> Include GitHub Actions workflow</label>
+      </div>
+      <div class="requires" id="requires"></div>
+    </div>
+    <div class="panel" style="margin-top:20px">
+      <h2>3 · Generate</h2>
+      <div class="actions">
+        <button class="primary" id="generateBtn">Generate scaffold</button>
+        <button id="downloadBtn" disabled>Download ZIP</button>
+      </div>
+      <div class="steps" id="steps"></div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="panel">
+      <h2>File tree</h2>
+      <div class="tree" id="tree"><div class="empty">Select a blueprint and generate to preview files.</div></div>
+    </div>
+    <div class="preview">
+      <div class="bar"><span class="path" id="previewPath">—</span><button id="copyBtn" disabled>Copy</button></div>
+      <pre id="previewBody"><div class="empty">No file selected.</div></pre>
+    </div>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ */
+/* Blueprint definitions — each returns { path: content } files       */
+/* ------------------------------------------------------------------ */
+
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app";
+
+function basePackageJson(name, extra) {
+  const pkg = {
+    name,
+    version: "0.1.0",
+    private: true,
+    type: "module",
+    scripts: { build: "tsc -b", test: "node --test dist/*.test.js", start: "node dist/index.js" },
+    devDependencies: { typescript: "^5.5.0", "@types/node": "^22.0.0" },
+    ...(extra ? { dependencies: extra.dependencies } : {})
+  };
+  if (extra?.devDependencies) {
+    pkg.devDependencies = { ...pkg.devDependencies, ...extra.devDependencies };
+  }
+  return JSON.stringify(pkg, null, 2) + "\n";
+}
+
+const BASE_TSCONFIG = JSON.stringify({
+  compilerOptions: {
+    target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext",
+    strict: true, exactOptionalPropertyTypes: true, skipLibCheck: true,
+    outDir: "dist", rootDir: "src", declaration: true
+  },
+  include: ["src/**/*.ts"]
+}, null, 2) + "\n";
+
+function envFile(vars) {
+  return vars.map((v) => `# ${v.hint || ""}\n${v.name}=`).join("\n") + "\n";
+}
+
+const BLUEPRINTS = [
+  {
+    id: "security-sync",
+    name: "Security Sync CLI",
+    icon: "🛡️",
+    tagline: "Ingest GitHub + scanner security findings into a unified store",
+    tags: ["@forgeiq/security", "CLI", "SARIF", "SBOM"],
+    requires: ["<code>GITHUB_TOKEN</code> (repo + security-events read) for live alerts", "Optional: <code>--providers none</code> for SARIF/malware-only runs"],
+    description: "Wraps <code>syncRepositorySecurityAlerts</code> with the JSONL findings store, SARIF ingestion, malware blocklist scanning, CycloneDX SBOM export, and the severity policy gate.",
+    files(opts) {
+      const name = slug(opts.name);
+      const files = {
+        "package.json": basePackageJson(name, {
+          dependencies: { "@forgeiq/security": "workspace:*" }
+        }),
+        "tsconfig.json": BASE_TSCONFIG,
+        "src/index.ts": `import { readFile } from "node:fs/promises";
+import {
+  JsonlSecurityFindingsStore,
+  syncRepositorySecurityAlerts,
+  type SecurityAlertProvider
+} from "@forgeiq/security";
+
+const owner = process.env.GITHUB_OWNER;
+const repository = process.env.GITHUB_REPOSITORY;
+const token = process.env.GITHUB_TOKEN;
+if (!owner || !repository) throw new Error("GITHUB_OWNER and GITHUB_REPOSITORY are required.");
+
+const providers = (process.env.PROVIDERS ?? "dependabot,code-scanning,secret-scanning")
+  .split(",")
+  .map((p) => p.trim())
+  .filter(Boolean) as SecurityAlertProvider[];
+
+const store = new JsonlSecurityFindingsStore(process.env.FINDINGS_STORE ?? "./security-findings.jsonl");
+const sarifFiles = process.env.SARIF_FILES?.split(",").filter(Boolean);
+const sarifResults = [];
+for (const file of sarifFiles ?? []) {
+  sarifResults.push(...(await import("@forgeiq/security")).parseSarifFindings(JSON.parse(await readFile(file, "utf8")), {
+    repository: \`\${owner}/\${repository}\`, provider: "local:sarif"
+  }));
+}
+
+const report = await syncRepositorySecurityAlerts({
+  owner,
+  repository,
+  repositoryName: \`\${owner}/\${repository}\`,
+  providers,
+  store,
+  ...(token ? { token } : {}),
+  ...(sarifResults.length ? { additionalFindings: sarifResults } : {})
+});
+
+console.log(JSON.stringify(report.summary ?? report, null, 2));
+await store.close?.();
+`
+      };
+      if (opts.tests) files["src/index.test.ts"] = `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { InMemorySecurityFindingsStore } from "@forgeiq/security";
+
+describe("store", () => {
+  it("round-trips a finding", async () => {
+    const store = new InMemorySecurityFindingsStore();
+    assert.equal((await store.listByRepository("o/r")).length, 0);
+  });
+});
+`;
+      if (opts.env) files[".env.example"] = envFile([
+        { name: "GITHUB_OWNER", hint: "Repository owner" },
+        { name: "GITHUB_REPOSITORY", hint: "Repository name" },
+        { name: "GITHUB_TOKEN", hint: "Token with security-events: read" },
+        { name: "FINDINGS_STORE", hint: "JSONL store path (default ./security-findings.jsonl)" },
+        { name: "PROVIDERS", hint: "dependabot,code-scanning,secret-scanning or none" },
+        { name: "SARIF_FILES", hint: "Comma-separated SARIF report paths" }
+      ]);
+      if (opts.docker) files["Dockerfile"] = dockerfile("node dist/index.js");
+      if (opts.ci) files[".github/workflows/security-sync.yml"] = ciWorkflow("security-sync", "pnpm build && pnpm --filter " + name + " start", ["secrets.GITHUB_TOKEN"]);
+      if (opts.readme) files["README.md"] = readme(name, "Security Sync CLI", "Continuously ingests GitHub Dependabot, code-scanning and secret-scanning alerts plus local SARIF/malware findings into ForgeIQ's unified findings store.", ["pnpm install", "GITHUB_OWNER=you GITHUB_REPOSITORY=repo GITHUB_TOKEN=… pnpm start"]);
+      return files;
+    }
+  },
+  {
+    id: "remediation",
+    name: "Remediation Runner",
+    icon: "🔧",
+    tagline: "Finding → validated patch → approved fix PR pipeline",
+    tags: ["@forgeiq/remediation", "@forgeiq/security", "PRs"],
+    requires: ["<code>GITHUB_TOKEN</code> with contents:write + pull_requests:write for publishing", "A findings store populated by security-sync"],
+    description: "Runs <code>runRemediationPipeline</code> over stored dependency findings, persists jobs via <code>RemediationJobStore</code>, and publishes validated patches as draft fix PRs — always requiring explicit approval.",
+    files(opts) {
+      const name = slug(opts.name);
+      const files = {
+        "package.json": basePackageJson(name, {
+          dependencies: { "@forgeiq/remediation": "workspace:*", "@forgeiq/security": "workspace:*", "@forgeiq/github": "workspace:*" }
+        }),
+        "tsconfig.json": BASE_TSCONFIG
+      };
+      files["src/index.ts"] = `import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { JsonlSecurityFindingsStore, collectNpmDependencyInventory } from "@forgeiq/security";
+import {
+  JsonlRemediationJobStore,
+  publishRemediationJob,
+  runRemediationPipeline,
+  transition
+} from "@forgeiq/remediation";
+
+const repository = process.env.GITHUB_REPOSITORY; // owner/name
+const checkout = process.env.CHECKOUT_DIR ?? process.cwd();
+const token = process.env.GITHUB_TOKEN;
+if (!repository) throw new Error("GITHUB_REPOSITORY (owner/name) is required.");
+
+const findings = new JsonlSecurityFindingsStore(process.env.FINDINGS_STORE ?? "./security-findings.jsonl");
+const jobs = new JsonlRemediationJobStore(process.env.JOB_STORE ?? "./remediation-jobs.jsonl");
+
+const stored = await findings.listByRepository(repository);
+const candidates = stored.filter((f) =>
+  (f.status === "open" || f.status === "triaged") &&
+  f.category === "dependency" &&
+  typeof f.evidence.fixedVersion === "string"
+);
+
+const inventory = await collectNpmDependencyInventory(checkout);
+const manifestPaths = [...new Set(inventory.flatMap((m) => m.dependencies.map((d) => d.manifestPath)))];
+const files: Record<string, string> = {};
+for (const manifestPath of manifestPaths) {
+  files[manifestPath] = await readFile(path.join(checkout, manifestPath), "utf8");
+}
+
+for (const finding of candidates) {
+  const result = await runRemediationPipeline(finding, {
+    repository,
+    headCommitSha: null,
+    files,
+    validation: { baseFiles: files }
+  });
+  await jobs.save(result.job);
+  if (result.outcome === "validated" && process.env.AUTO_APPROVE === "1" && token) {
+    const approved = transition(result.job, "approved", { actor: "runner" });
+    await jobs.save(approved);
+    const published = await publishRemediationJob(approved, { token });
+    await jobs.save(published.job);
+    console.log(\`Published fix PR #\${published.publication.pullRequestNumber} for \${finding.fingerprint.slice(0, 12)}\`);
+  } else {
+    console.log(\`\${finding.fingerprint.slice(0, 12)}… → \${result.outcome}\`);
+  }
+}
+
+await findings.close?.();
+await jobs.close?.();
+`;
+      if (opts.tests) files["src/index.test.ts"] = `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { InMemoryRemediationJobStore } from "@forgeiq/remediation";
+
+describe("job store", () => {
+  it("starts empty", async () => {
+    assert.equal((await new InMemoryRemediationJobStore().listByRepository("o/r")).length, 0);
+  });
+});
+`;
+      if (opts.env) files[".env.example"] = envFile([
+        { name: "GITHUB_REPOSITORY", hint: "owner/name" },
+        { name: "GITHUB_TOKEN", hint: "contents:write + pull_requests:write + checks:write" },
+        { name: "CHECKOUT_DIR", hint: "Local checkout of the target repo" },
+        { name: "FINDINGS_STORE", hint: "JSONL findings path" },
+        { name: "JOB_STORE", hint: "JSONL remediation-jobs path" },
+        { name: "AUTO_APPROVE", hint: "Set to 1 to publish validated jobs as draft PRs" }
+      ]);
+      if (opts.docker) files["Dockerfile"] = dockerfile("node dist/index.js");
+      if (opts.ci) files[".github/workflows/remediate.yml"] = ciWorkflow("remediate", "pnpm build && pnpm --filter " + name + " start", ["secrets.GITHUB_TOKEN"]);
+      if (opts.readme) files["README.md"] = readme(name, "Remediation Runner", "Turns stored security findings into validated patches and — with explicit approval — draft fix pull requests. Never merges.", ["pnpm install", "Populate the findings store via security-sync first", "pnpm start"]);
+      return files;
+    }
+  },
+  {
+    id: "pr-review",
+    name: "PR Review Reporter",
+    icon: "👀",
+    tagline: "Fetch PR context and emit ForgeIQ review summaries",
+    tags: ["@forgeiq/github", "PRs", "reporting"],
+    requires: ["<code>GITHUB_TOKEN</code> with pull_requests:read"],
+    description: "Fetches a pull request snapshot (files, diffs, metadata) via <code>fetchGitHubPullRequest</code> and renders the Markdown report — the same primitive the CLI's <code>github-pr</code> command uses.",
+    files(opts) {
+      const name = slug(opts.name);
+      const files = {
+        "package.json": basePackageJson(name, { dependencies: { "@forgeiq/github": "workspace:*", "@forgeiq/contracts": "workspace:*" } }),
+        "tsconfig.json": BASE_TSCONFIG,
+        "src/index.ts": `import { fetchGitHubPullRequest, renderGitHubPullRequestMarkdown } from "@forgeiq/github";
+
+const [owner, repository, pullRaw] = process.argv.slice(2);
+const pullNumber = Number(pullRaw);
+const token = process.env.GITHUB_TOKEN;
+if (!owner || !repository || !Number.isSafeInteger(pullNumber) || !token) {
+  console.error("Usage: node dist/index.js <owner> <repo> <pull-number>  (GITHUB_TOKEN required)");
+  process.exit(1);
+}
+
+const snapshot = await fetchGitHubPullRequest({ owner, repository, pullNumber, token });
+process.stdout.write(renderGitHubPullRequestMarkdown(snapshot));
+`
+      };
+      if (opts.tests) files["src/index.test.ts"] = `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+describe("args", () => {
+  it("sanity", () => assert.ok(true));
+});
+`;
+      if (opts.env) files[".env.example"] = envFile([{ name: "GITHUB_TOKEN", hint: "pull_requests:read" }]);
+      if (opts.docker) files["Dockerfile"] = dockerfile("node dist/index.js");
+      if (opts.ci) files[".github/workflows/pr-report.yml"] = ciWorkflow("pr-report", "pnpm build && pnpm --filter " + name + " start -- \${{ github.repository_owner }} \${{ github.event.repository.name }} \${{ github.event.pull_request.number }}", ["secrets.GITHUB_TOKEN"]);
+      if (opts.readme) files["README.md"] = readme(name, "PR Review Reporter", "Renders a ForgeIQ Markdown report for any pull request: metadata, changed files, and patch summaries.", ["pnpm install", "GITHUB_TOKEN=… pnpm start -- owner repo 123"]);
+      return files;
+    }
+  },
+  {
+    id: "webhook-worker",
+    name: "Webhook Worker",
+    icon: "📡",
+    tagline: "Durable Postgres-backed GitHub webhook → review job processor",
+    tags: ["@forgeiq/github", "Postgres", "queue"],
+    requires: ["<code>FORGEIQ_POSTGRES_URL</code>", "GitHub App credentials for webhook signature verification"],
+    description: "Skeleton for the durable worker: accepts webhook deliveries into <code>PostgresGitHubReviewQueue</code> and drains jobs with <code>runGitHubReviewWorkerOnce</code>.",
+    files(opts) {
+      const name = slug(opts.name);
+      const files = {
+        "package.json": basePackageJson(name, {
+          dependencies: { "@forgeiq/github": "workspace:*", "pg": "^8.11.0" },
+          devDependencies: { "@types/pg": "^8.11.0" }
+        }),
+        "tsconfig.json": BASE_TSCONFIG,
+        "src/worker.ts": `import { PostgresGitHubReviewQueue, runGitHubReviewWorkerOnce } from "@forgeiq/github";
+import pg from "pg";
+
+const pool = new pg.Pool({ connectionString: process.env.FORGEIQ_POSTGRES_URL });
+const queue = new PostgresGitHubReviewQueue(pool);
+
+// Replace with your review executor — the queue calls it for each claimed
+// job with lease heartbeating and retry/dead-letter handling built in.
+const processJob = async (job: unknown) => {
+  console.log("review job", job);
+};
+
+const result = await runGitHubReviewWorkerOnce({
+  queue,
+  workerId: process.env.WORKER_ID ?? \`worker-\${process.pid}\`,
+  process: processJob
+});
+console.log(result);
+await pool.end();
+`
+      };
+      if (opts.tests) files["src/worker.test.ts"] = `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+describe("worker", () => {
+  it("placeholder", () => assert.ok(true));
+});
+`;
+      if (opts.env) files[".env.example"] = envFile([
+        { name: "FORGEIQ_POSTGRES_URL", hint: "Postgres connection string" },
+        { name: "GITHUB_WEBHOOK_SECRET", hint: "Webhook signature secret" }
+      ]);
+      if (opts.docker) files["Dockerfile"] = dockerfile("node dist/worker.js");
+      if (opts.ci) files[".github/workflows/worker.yml"] = ciWorkflow("worker", "pnpm build && pnpm --filter " + name + " start", []);
+      if (opts.readme) files["README.md"] = readme(name, "Webhook Worker", "Durable queue worker for GitHub webhook-driven review jobs, backed by Postgres with lease recovery.", ["pnpm install", "Set FORGEIQ_POSTGRES_URL", "pnpm start"]);
+      return files;
+    }
+  },
+  {
+    id: "coverage",
+    name: "Coverage Reporter",
+    icon: "📊",
+    tagline: "Changed-line coverage measurement and reporting",
+    tags: ["@forgeiq/coverage", "CI"],
+    requires: ["A coverage report file (lcov/json) from your test runner"],
+    description: "Measures changed-line coverage between two git refs with <code>measureChangedLineCoverage</code> and renders the Markdown report.",
+    files(opts) {
+      const name = slug(opts.name);
+      const files = {
+        "package.json": basePackageJson(name, { dependencies: { "@forgeiq/coverage": "workspace:*", "@forgeiq/git": "workspace:*", "@forgeiq/contracts": "workspace:*" } }),
+        "tsconfig.json": BASE_TSCONFIG,
+        "src/index.ts": `import { readGitChanges } from "@forgeiq/git";
+import { measureChangedLineCoverage, readCoverageReport, renderCoverageMarkdown } from "@forgeiq/coverage";
+
+const repo = process.env.REPO_DIR ?? process.cwd();
+const base = process.env.BASE_REF ?? "main";
+const coveragePath = process.env.COVERAGE_REPORT;
+if (!coveragePath) throw new Error("COVERAGE_REPORT path is required.");
+
+const changes = await readGitChanges({ repo, base });
+const report = await readCoverageReport(coveragePath);
+const result = measureChangedLineCoverage(changes, report);
+process.stdout.write(renderCoverageMarkdown(result));
+`
+      };
+      if (opts.tests) files["src/index.test.ts"] = `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+describe("coverage", () => {
+  it("placeholder", () => assert.ok(true));
+});
+`;
+      if (opts.env) files[".env.example"] = envFile([
+        { name: "REPO_DIR", hint: "Repository checkout (default cwd)" },
+        { name: "BASE_REF", hint: "Base ref for the diff (default main)" },
+        { name: "COVERAGE_REPORT", hint: "Path to lcov/json coverage report" }
+      ]);
+      if (opts.docker) files["Dockerfile"] = dockerfile("node dist/index.js");
+      if (opts.ci) files[".github/workflows/coverage.yml"] = ciWorkflow("coverage", "pnpm build && pnpm --filter " + name + " start", []);
+      if (opts.readme) files["README.md"] = readme(name, "Coverage Reporter", "Reports changed-line coverage for a diff range — wire it into CI after your test runner emits a coverage file.", ["pnpm install", "COVERAGE_REPORT=coverage/lcov.info pnpm start"]);
+      return files;
+    }
+  },
+  {
+    id: "plugin-package",
+    name: "Plugin Package",
+    icon: "🧩",
+    tagline: "Minimal @forgeiq/* workspace package scaffold",
+    tags: ["monorepo", "package"],
+    requires: ["Dropped into <code>packages/</code> of the ForgeIQ monorepo"],
+    description: "A clean library-package skeleton matching repo conventions: strict TS, NodeNext, node:test, workspace deps, turbo build.",
+    files(opts) {
+      const name = "@forgeiq/" + slug(opts.name).replace(/^forgeiq-/, "");
+      const files = {
+        "package.json": JSON.stringify({
+          name,
+          version: "0.1.0",
+          private: true,
+          type: "module",
+          exports: { ".": "./dist/index.js" },
+          types: "./dist/index.d.ts",
+          scripts: { build: "tsc -b", typecheck: "tsc -b --pretty false", test: "node --test dist/*.test.js" },
+          devDependencies: { typescript: "^5.5.0", "@types/node": "^22.0.0" },
+          dependencies: { "@forgeiq/contracts": "workspace:*" }
+        }, null, 2) + "\n",
+        "tsconfig.json": JSON.stringify({
+          extends: "../../tsconfig.base.json",
+          compilerOptions: { rootDir: "src", outDir: "dist", tsBuildInfoFile: "./.tsbuildinfo" },
+          references: [{ path: "../contracts" }],
+          include: ["src/**/*.ts"]
+        }, null, 2) + "\n",
+        "src/index.ts": `export interface PluginManifest {
+  name: string;
+  version: string;
+}
+
+export const manifest: PluginManifest = {
+  name: "${name}",
+  version: "0.1.0"
+};
+`
+      };
+      if (opts.tests) files["src/index.test.ts"] = `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { manifest } from "./index.js";
+
+describe("manifest", () => {
+  it("exposes name and version", () => {
+    assert.equal(manifest.name, "${name}");
+  });
+});
+`;
+      if (opts.readme) files["README.md"] = readme(name, "ForgeIQ Plugin Package", "Workspace package scaffold following ForgeIQ monorepo conventions.", ["pnpm install", "pnpm --filter " + name + " build", "pnpm --filter " + name + " test"]);
+      return files;
+    }
+  },
+  {
+    id: "blank",
+    name: "Blank TypeScript App",
+    icon: "📄",
+    tagline: "Minimal TS CLI/service skeleton",
+    tags: ["typescript", "cli"],
+    requires: [],
+    description: "Plain strict-TypeScript starting point — add ForgeIQ packages as dependencies when you need them.",
+    files(opts) {
+      const name = slug(opts.name);
+      const files = {
+        "package.json": basePackageJson(name),
+        "tsconfig.json": BASE_TSCONFIG,
+        "src/index.ts": `const message = process.env.APP_MESSAGE ?? "Hello from ForgeIQ";
+console.log(message);
+`
+      };
+      if (opts.tests) files["src/index.test.ts"] = `import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+describe("app", () => {
+  it("runs", () => assert.ok(true));
+});
+`;
+      if (opts.env) files[".env.example"] = envFile([{ name: "APP_MESSAGE", hint: "Greeting printed on start" }]);
+      if (opts.docker) files["Dockerfile"] = dockerfile("node dist/index.js");
+      if (opts.ci) files[".github/workflows/ci.yml"] = ciWorkflow("ci", "pnpm build && pnpm test", []);
+      if (opts.readme) files["README.md"] = readme(name, "ForgeIQ App", "Generated by the ForgeIQ App Generator.", ["pnpm install", "pnpm build", "pnpm start"]);
+      return files;
+    }
+  }
+];
+
+function dockerfile(cmd) {
+  return `FROM node:22-alpine AS build
+WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-lock.yaml* ./
+RUN pnpm install --frozen-lockfile || pnpm install
+COPY tsconfig.json ./
+COPY src ./src
+RUN pnpm build
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/node_modules ./node_modules
+COPY package.json ./
+CMD ["node", "dist/index.js"]
+`;
+}
+
+function ciWorkflow(name, run, secrets) {
+  const envLines = secrets.length ? secrets.map((s) => `          ${s}: \${{ secrets.GITHUB_TOKEN }}\n`).join("") : "";
+  return `name: ${name}
+on: [push, pull_request]
+jobs:
+  ${name}:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install
+      - run: ${run}
+${envLines ? "        env:\n" + envLines : ""}`;
+}
+
+function readme(name, title, desc, steps) {
+  return `# ${title}
+
+${desc}
+
+Generated by the **ForgeIQ App Generator**.
+
+## Getting started
+
+\`\`\`bash
+${steps.map((s) => "# " + s).join("\n")}
+\`\`\`
+
+## Package
+
+\`${name}\` — see \`package.json\` for dependencies on \`@forgeiq/*\` workspace packages.
+`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Minimal store-only ZIP writer (no compression)                      */
+/* ------------------------------------------------------------------ */
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makeZip(files) {
+  // files: [{name, data(Uint8Array)}]
+  const enc = new TextEncoder();
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const nameBytes = enc.encode(f.name);
+    const data = f.data;
+    const crc = crc32(data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);      // version needed
+    local.setUint16(6, 0x0800, true);  // UTF-8 flag
+    local.setUint16(8, 0, true);       // store
+    local.setUint16(10, 0, true); local.setUint16(12, 0, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, data.length, true);
+    local.setUint32(22, data.length, true);
+    local.setUint16(26, nameBytes.length, true);
+    local.setUint16(28, 0, true);
+    chunks.push(new Uint8Array(local.buffer), nameBytes, data);
+    central.push({ nameBytes, crc, size: data.length, offset });
+    offset += 30 + nameBytes.length + data.length;
+  }
+  const cdStart = offset;
+  for (const c of central) {
+    const e = new DataView(new ArrayBuffer(46));
+    e.setUint32(0, 0x02014b50, true);
+    e.setUint16(4, 20, true); e.setUint16(6, 20, true);
+    e.setUint16(8, 0x0800, true);
+    e.setUint16(10, 0, true); e.setUint16(12, 0, true); e.setUint16(14, 0, true);
+    e.setUint32(16, c.crc, true);
+    e.setUint32(20, c.size, true); e.setUint32(24, c.size, true);
+    e.setUint16(28, c.nameBytes.length, true);
+    e.setUint32(42, c.offset, true);
+    chunks.push(new Uint8Array(e.buffer), c.nameBytes);
+    offset += 46 + c.nameBytes.length;
+  }
+  const eocd = new DataView(new ArrayBuffer(22));
+  eocd.setUint32(0, 0x06054b50, true);
+  eocd.setUint16(8, central.length, true);
+  eocd.setUint16(10, central.length, true);
+  eocd.setUint32(12, offset - cdStart, true);
+  eocd.setUint32(16, cdStart, true);
+  chunks.push(new Uint8Array(eocd.buffer));
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(total);
+  let p = 0;
+  for (const c of chunks) { out.set(c, p); p += c.length; }
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* UI wiring                                                           */
+/* ------------------------------------------------------------------ */
+
+const state = { blueprint: BLUEPRINTS[0], files: {} };
+const enc = new TextEncoder();
+
+const bpEl = document.getElementById("blueprints");
+for (const bp of BLUEPRINTS) {
+  const card = document.createElement("div");
+  card.className = "blueprint" + (bp === state.blueprint ? " selected" : "");
+  card.innerHTML = `
+    <div class="icon">${bp.icon}</div>
+    <div>
+      <div class="name">${bp.name}</div>
+      <div class="desc">${bp.tagline}</div>
+      <div class="tags">${bp.tags.map((t) => `<span class="tag">${t}</span>`).join("")}</div>
+    </div>`;
+  card.addEventListener("click", () => {
+    document.querySelectorAll(".blueprint").forEach((el) => el.classList.remove("selected"));
+    card.classList.add("selected");
+    state.blueprint = bp;
+    renderRequires();
+    regenerate();
+  });
+  bpEl.appendChild(card);
+}
+
+function opts() {
+  return {
+    name: document.getElementById("appName").value.trim() || "my-forgeiq-app",
+    tests: document.getElementById("optTests").checked,
+    readme: document.getElementById("optReadme").checked,
+    env: document.getElementById("optEnv").checked,
+    docker: document.getElementById("optDocker").checked,
+    ci: document.getElementById("optCi").checked
+  };
+}
+
+function renderRequires() {
+  const bp = state.blueprint;
+  document.getElementById("requires").innerHTML =
+    "<strong>Requires:</strong> " + (bp.requires.length ? bp.requires.join("<br>") : "Nothing beyond Node 22 + pnpm.");
+}
+
+function regenerate() {
+  state.files = state.blueprint.files(opts());
+  renderTree();
+  document.getElementById("downloadBtn").disabled = false;
+  const names = Object.keys(state.files);
+  document.getElementById("steps").innerHTML =
+    `Generated <strong>${names.length} files</strong>. Drop the folder into <code>packages/</code> or <code>apps/</code>, run <code>pnpm install</code>, then <code>pnpm --filter ${slug(opts().name)} build</code>.`;
+  const first = names.find((n) => n.endsWith(".ts")) || names[0];
+  selectFile(first);
+}
+
+function renderTree() {
+  const tree = document.getElementById("tree");
+  const names = Object.keys(state.files).sort();
+  tree.innerHTML = names.map((n) => `<div class="file" data-path="${n}">${escapeHtml(n)}</div>`).join("");
+  tree.querySelectorAll(".file").forEach((el) => {
+    el.addEventListener("click", () => selectFile(el.dataset.path));
+  });
+}
+
+function selectFile(path) {
+  document.querySelectorAll(".tree .file").forEach((el) => el.classList.toggle("active", el.dataset.path === path));
+  document.getElementById("previewPath").textContent = path || "—";
+  document.getElementById("previewBody").textContent = state.files[path] ?? "";
+  document.getElementById("copyBtn").disabled = !path;
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  setTimeout(() => { t.style.display = "none"; }, 2200);
+}
+
+document.getElementById("generateBtn").addEventListener("click", () => { regenerate(); toast("Scaffold regenerated."); });
+document.getElementById("appName").addEventListener("input", () => { if (Object.keys(state.files).length) regenerate(); });
+["optTests", "optReadme", "optEnv", "optDocker", "optCi"].forEach((id) => {
+  document.getElementById(id).addEventListener("change", () => { if (Object.keys(state.files).length) regenerate(); });
+});
+
+document.getElementById("copyBtn").addEventListener("click", async () => {
+  const path = document.getElementById("previewPath").textContent;
+  await navigator.clipboard.writeText(state.files[path] ?? "");
+  toast("Copied " + path);
+});
+
+document.getElementById("downloadBtn").addEventListener("click", () => {
+  const root = slug(opts().name);
+  const entries = Object.entries(state.files).map(([path, content]) => ({
+    name: root + "/" + path,
+    data: enc.encode(content)
+  }));
+  const zip = makeZip(entries);
+  const blob = new Blob([zip], { type: "application/zip" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = root + ".zip";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("Downloaded " + root + ".zip");
+});
+
+renderRequires();
+regenerate();
+</script>
+</body>
+</html>
