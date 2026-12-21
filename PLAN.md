@@ -100,9 +100,9 @@ Delivered:
 
 ## Phase 5 — Production readiness (P2)
 
+- [x] OPS-002 Remediation audit logs — `RemediationAuditLog` (InMemory/JSONL/Postgres `remediation_audit` table); events for sweep outcomes, approvals, publishes, skips, merges, dead-letters; CLI `--audit <path>|postgres` on security-remediate/publish/track; worker always audits to Postgres
+- [x] OPS-003 Retry/recovery/dead-letter — failed jobs retry on subsequent sweeps with grafted history (attempt counts accumulate); `maxAttempts` (default 3, `--max-attempts`, `FORGEIQ_REMEDIATION_MAX_ATTEMPTS`) dead-letters exhausted findings with a `sweep.dead-letter` audit event; terminal `escalated`/`rejected` states no longer retry; targeted `--finding` reruns bypass dead-letter
 - [ ] OPS-001 Security sync monitoring
-- [ ] OPS-002 Remediation audit logs
-- [ ] OPS-003 Retry/recovery/dead-letter handling
 - [ ] OPS-004 Tenant/repository permission isolation
 - [ ] OPS-005 Cost and execution budgets
 - [ ] OPS-006 End-to-end GitHub App acceptance tests

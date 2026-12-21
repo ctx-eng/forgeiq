@@ -25,13 +25,17 @@ import {
   DEFAULT_REMEDIATION_POLICY,
   DockerSandboxExecutor,
   dockerAvailable,
+  InMemoryRemediationAuditLog,
   InMemoryRemediationJobStore,
+  JsonlRemediationAuditLog,
   JsonlRemediationJobStore,
+  PostgresRemediationAuditLog,
   PostgresRemediationJobStore,
   publishRemediationJob,
   renderRemediationBatchMarkdown,
   runRemediationSweep,
   transition,
+  type RemediationAuditLog,
   type RemediationExecutionCheck,
   type RemediationJob,
   type RemediationLockfileRegeneration,
@@ -79,6 +83,8 @@ export interface CliOptions {
   validateCommand?: string;
   sandboxImage?: string;
   regenLockfile?: string;
+  audit?: string;
+  maxAttempts?: number;
   minSeverity?: ReviewSeverity;
   ai: boolean;
   provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
@@ -104,7 +110,7 @@ const VALUE_OPTIONS = new Set([
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
   "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "job-store", "sarif", "blocklist",
   "eslint", "sbom", "gate-severity", "finding",
-  "provider", "policy", "validate-command", "sandbox-image", "regen-lockfile"
+  "provider", "policy", "validate-command", "sandbox-image", "regen-lockfile", "audit", "max-attempts"
 ]);
 
 const BOOLEAN_OPTIONS = new Set([
@@ -148,6 +154,11 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (formatValue !== "markdown" && formatValue !== "json") throw new Error("--format must be 'markdown' or 'json'.");
   const maxFiles = Number(values.get("max-files") ?? "10000");
   if (!Number.isInteger(maxFiles) || maxFiles < 1 || maxFiles > 100_000) throw new Error("--max-files must be an integer between 1 and 100000.");
+  const maxAttemptsRaw = values.get("max-attempts");
+  if (maxAttemptsRaw !== undefined) {
+    const n = Number(maxAttemptsRaw);
+    if (!Number.isInteger(n) || n < 1 || n > 100) throw new Error("--max-attempts must be an integer between 1 and 100.");
+  }
   const base = values.get("base");
   const head = values.get("head");
   if ((base && !head) || (!base && head)) throw new Error("Provide both --base and --head, or neither.");
@@ -285,6 +296,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     ...(values.get("validate-command") ? { validateCommand: values.get("validate-command")! } : {}),
     ...(values.get("sandbox-image") ? { sandboxImage: values.get("sandbox-image")! } : {}),
     ...(values.get("regen-lockfile") ? { regenLockfile: values.get("regen-lockfile")! } : {}),
+    ...(values.get("audit") ? { audit: values.get("audit")! } : {}),
+    ...(values.get("max-attempts") ? { maxAttempts: Number(values.get("max-attempts")) } : {}),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
@@ -345,6 +358,8 @@ function helpText(): string {
     "  --validate-command <cmd>   Run <cmd> via the image shell in an isolated Docker sandbox (no network, resource limits) against the patched workspace; non-zero exit fails validation. Requires Docker.",
     "  --sandbox-image <image>    Container image for --validate-command/--regen-lockfile (default: node:22-alpine).",
     "  --regen-lockfile <cmd>     Regenerate lockfiles in the sandbox (bridge network for registry access) and merge them into dependency-bump patches, e.g. 'npm install --package-lock-only --ignore-scripts'.",
+    "  --audit <path>|postgres    Append-only remediation audit log (JSONL path or 'postgres').",
+    "  --max-attempts <n>         Failed-job retry limit before dead-lettering (default 3).",
     "  security-remediate runs the validation pipeline only — it never creates branches or PRs.",
     "",
     "Publish configuration:",
@@ -385,6 +400,12 @@ async function createSecurityFindingsStore(storeOption: string | undefined): Pro
     storeOption ?? process.env.FORGEIQ_SECURITY_FINDINGS_PATH ?? "./security-findings.jsonl"
   );
   return new JsonlSecurityFindingsStore(storePath);
+}
+
+async function createRemediationAuditLog(option: string | undefined): Promise<RemediationAuditLog> {
+  if (!option) return new InMemoryRemediationAuditLog();
+  if (option === "postgres") return new PostgresRemediationAuditLog(await createPostgresPool());
+  return new JsonlRemediationAuditLog(path.resolve(option));
 }
 
 async function createRemediationJobStore(jobStoreOption: string | undefined): Promise<RemediationJobStore> {
@@ -531,6 +552,7 @@ async function run(options: CliOptions): Promise<void> {
         };
       }
       const jobStore = await createRemediationJobStore(options.jobStore);
+      const audit = await createRemediationAuditLog(options.audit);
       let sweep;
       try {
         sweep = await runRemediationSweep({
@@ -540,6 +562,8 @@ async function run(options: CliOptions): Promise<void> {
           jobStore,
           ...(options.finding ? { findingFingerprint: options.finding } : {}),
           includeCodeFindings: codePatchEnabled,
+          audit,
+          ...(options.maxAttempts ? { maxAttempts: options.maxAttempts } : {}),
           pipeline: {
             headCommitSha: null,
             ...(codePatchPolicy ? { policy: codePatchPolicy } : {}),
@@ -578,6 +602,7 @@ async function run(options: CliOptions): Promise<void> {
     const repository = `${options.owner}/${options.repository}`;
     const baseRef = options.base ?? "main";
     const jobStore = await createRemediationJobStore(options.jobStore);
+    const audit = await createRemediationAuditLog(options.audit);
     const published: Array<{ fingerprint: string; pullRequest: number; url: string; created: boolean }> = [];
     const skipped: Array<{ fingerprint: string; reason: string }> = [];
     try {
@@ -603,9 +628,25 @@ async function run(options: CliOptions): Promise<void> {
           if (job.state === "validated" && options.approve) {
             job = transition(job, "approved", { actor: "forgeiq-cli", note: "approved via security-publish --approve" });
             await jobStore.save(job);
+            await audit.record({
+              repository,
+              jobId: job.id,
+              findingFingerprint: job.findingFingerprint,
+              action: "job.approved",
+              actor: "forgeiq-cli",
+              detail: { via: "security-publish --approve" }
+            });
           }
           if (job.state !== "approved") {
             skipped.push({ fingerprint: job.findingFingerprint, reason: `state '${job.state}' is not publishable` });
+            await audit.record({
+              repository,
+              jobId: job.id,
+              findingFingerprint: job.findingFingerprint,
+              action: "publish.skipped",
+              actor: "forgeiq-cli",
+              detail: { reason: `state '${job.state}' is not publishable` }
+            });
             continue;
           }
           const patchBase = job.patch?.baseCommitSha ?? null;
@@ -616,7 +657,9 @@ async function run(options: CliOptions): Promise<void> {
           const result = await publishRemediationJob(job, {
             token,
             baseRef,
-            draft: !options.ready
+            draft: !options.ready,
+            audit,
+            actor: "forgeiq-cli"
           });
           await jobStore.save(result.job);
           published.push({
@@ -676,6 +719,7 @@ async function run(options: CliOptions): Promise<void> {
     if (!token) throw new Error(`Environment variable ${options.tokenEnv} is not set.`);
     const repository = `${options.owner}/${options.repository}`;
     const jobStore = await createRemediationJobStore(options.jobStore);
+    const audit = await createRemediationAuditLog(options.audit);
     const tracked: Array<{ fingerprint: string; pullRequest: number; state: string; merged: boolean }> = [];
     const skipped: Array<{ fingerprint: string; reason: string }> = [];
     try {
@@ -698,6 +742,14 @@ async function run(options: CliOptions): Promise<void> {
               updatedAt: new Date().toISOString()
             };
             await jobStore.save(updated);
+            await audit.record({
+              repository,
+              jobId: job.id,
+              findingFingerprint: job.findingFingerprint,
+              action: "track.merged",
+              actor: "forgeiq-track",
+              detail: { pullRequestNumber: publication.pullRequestNumber, pullRequestUrl: publication.pullRequestHtmlUrl }
+            });
             tracked.push({ fingerprint: job.findingFingerprint, pullRequest: publication.pullRequestNumber, state: "merged", merged: true });
           } else {
             tracked.push({ fingerprint: job.findingFingerprint, pullRequest: publication.pullRequestNumber, state: mergeState.state, merged: mergeState.merged });

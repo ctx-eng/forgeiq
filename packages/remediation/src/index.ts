@@ -37,6 +37,13 @@ export type { RemediationExecutionCheck, RemediationLockfileRegeneration, Remedi
 export { loadRemediationWorkspaceFiles, runRemediationSweep } from "./sweep.js";
 export type { RemediationSweepOptions, RemediationSweepResult } from "./sweep.js";
 
+export {
+  InMemoryRemediationAuditLog,
+  JsonlRemediationAuditLog,
+  PostgresRemediationAuditLog
+} from "./audit.js";
+export type { PgPoolLike as RemediationAuditPgPoolLike, RemediationAuditEvent, RemediationAuditEventInput, RemediationAuditLog } from "./audit.js";
+
 export { buildRemediationBatchReport, jobToJson, renderRemediationBatchMarkdown } from "./report.js";
 export type { RemediationBatchReport } from "./report.js";
 

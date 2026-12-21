@@ -1,4 +1,5 @@
 import { createRemediationCheckRun, publishFixPullRequest, type PublishFixPullRequestResult, type RemediationCheckRunResult } from "@forgeiq/github";
+import type { RemediationAuditLog } from "./audit.js";
 import { transition } from "./state-machine.js";
 import type { RemediationJob, RemediationPublication } from "./types.js";
 
@@ -24,6 +25,10 @@ export interface PublishRemediationJobOptions {
   publishCheckRun?: boolean;
   fetch?: Parameters<typeof publishFixPullRequest>[0]["fetch"];
   lifecycleFetch?: Parameters<typeof createRemediationCheckRun>[0]["fetch"];
+  /** Optional audit log; publish events are recorded when provided (OPS-002). */
+  audit?: RemediationAuditLog;
+  /** Actor recorded in the audit trail (default "forgeiq-publish"). */
+  actor?: string;
   now?: Date;
 }
 
@@ -132,10 +137,11 @@ export async function publishRemediationJob(
     }
   }
 
+  const actor = options.actor ?? "forgeiq-publish";
   const now = (options.now ?? new Date()).toISOString();
   const updated: RemediationJob = {
     ...transition(job, "published", {
-      actor: "forgeiq-publish",
+      actor,
       note: `PR #${publication.pullRequestNumber}: ${publication.pullRequestHtmlUrl}`,
       ...(options.now ? { now: options.now } : {})
     }),
@@ -149,6 +155,21 @@ export async function publishRemediationJob(
       publishedAt: now
     }
   };
+  await options.audit?.record({
+    repository: job.repository,
+    jobId: job.id,
+    findingFingerprint: job.findingFingerprint,
+    action: "publish.published",
+    actor,
+    detail: {
+      branch: publication.branch,
+      commitSha: publication.commitSha,
+      pullRequestNumber: publication.pullRequestNumber,
+      pullRequestUrl: publication.pullRequestHtmlUrl,
+      draft: options.draft ?? true,
+      ...(checkRunError ? { checkRunError } : {})
+    }
+  });
   return {
     job: updated,
     publication,

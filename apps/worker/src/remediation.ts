@@ -6,6 +6,7 @@ import {
   DEFAULT_REMEDIATION_POLICY,
   DockerSandboxExecutor,
   dockerAvailable,
+  PostgresRemediationAuditLog,
   PostgresRemediationJobStore,
   runRemediationSweep,
   type RemediationExecutionCheck,
@@ -28,6 +29,7 @@ export interface WorkerRemediationConfig {
   validateCommand?: string;
   sandboxImage?: string;
   regenLockfile?: string;
+  maxAttempts: number;
 }
 
 /**
@@ -74,7 +76,8 @@ export function loadWorkerRemediationConfig(
     ),
     ...(validateCommand ? { validateCommand } : {}),
     ...(sandboxImage ? { sandboxImage } : {}),
-    ...(regenLockfile ? { regenLockfile } : {})
+    ...(regenLockfile ? { regenLockfile } : {}),
+    maxAttempts: environmentInteger(environment, "FORGEIQ_REMEDIATION_MAX_ATTEMPTS", 3, 1, 100)
   };
 }
 
@@ -92,6 +95,7 @@ export interface WorkerRemediationSweepSummary {
   validated: number;
   escalated: number;
   failed: number;
+  deadLettered: number;
   skippedRepositories: string[];
 }
 
@@ -106,6 +110,7 @@ export async function runWorkerRemediationSweep(
   const { config, pool } = deps;
   const findingsStore = new PostgresSecurityFindingsStore(pool);
   const jobStore = new PostgresRemediationJobStore(pool);
+  const audit = new PostgresRemediationAuditLog(pool);
 
   const includeCode = config.allowCodePatch;
   if (includeCode && !deps.reviewProvider) {
@@ -157,6 +162,7 @@ export async function runWorkerRemediationSweep(
     validated: 0,
     escalated: 0,
     failed: 0,
+    deadLettered: 0,
     skippedRepositories: []
   };
 
@@ -169,12 +175,15 @@ export async function runWorkerRemediationSweep(
         jobStore,
         includeCodeFindings: includeCode,
         pipeline,
-        actor: `forgeiq-worker:${deps.workerId}`
+        actor: `forgeiq-worker:${deps.workerId}`,
+        audit,
+        maxAttempts: config.maxAttempts
       });
       summary.candidates += sweep.candidates;
       summary.validated += sweep.report.summary.validated;
       summary.escalated += sweep.report.summary.escalated;
       summary.failed += sweep.report.summary.failed;
+      summary.deadLettered += sweep.deadLettered;
     } catch (error) {
       // A broken checkout or store error for one repo must not stop the rest.
       summary.skippedRepositories.push(repo.repository);

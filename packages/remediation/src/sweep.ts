@@ -5,6 +5,7 @@ import {
   type SecurityFinding,
   type SecurityFindingsStore
 } from "@forgeiq/security";
+import type { RemediationAuditLog } from "./audit.js";
 import type { RemediationJobStore } from "./job-store.js";
 import type { PatchGenerator } from "./patcher.js";
 import { runRemediationPipeline, type RemediationPipelineResult, type RunRemediationOptions } from "./pipeline.js";
@@ -75,6 +76,13 @@ export interface RemediationSweepOptions {
   };
   /** Actor recorded on finding status transitions. */
   actor?: string;
+  /** Optional append-only audit log for sweep outcomes (OPS-002). */
+  audit?: RemediationAuditLog;
+  /**
+   * Maximum pipeline attempts per finding before dead-lettering (OPS-003).
+   * Findings whose job has already failed this many times are skipped.
+   */
+  maxAttempts?: number;
 }
 
 export interface RemediationSweepResult {
@@ -82,6 +90,8 @@ export interface RemediationSweepResult {
   candidates: number;
   /** Findings skipped because a validated/approved/published job exists. */
   skipped: number;
+  /** Findings dead-lettered after exhausting maxAttempts (OPS-003). */
+  deadLettered: number;
   results: RemediationPipelineResult[];
   report: RemediationBatchReport;
 }
@@ -111,6 +121,7 @@ export async function runRemediationSweep(
     return {
       candidates: 0,
       skipped: 0,
+      deadLettered: 0,
       results: [],
       report: buildRemediationBatchReport(options.repository, [])
     };
@@ -119,12 +130,29 @@ export async function runRemediationSweep(
   const files = await loadRemediationWorkspaceFiles(options.checkoutDir, candidates);
   const results: RemediationPipelineResult[] = [];
   let skipped = 0;
+  let deadLettered = 0;
   const actor = options.actor ?? "forgeiq-remediate";
+  const maxAttempts = options.maxAttempts ?? 3;
 
   for (const finding of candidates) {
     const existing = await options.jobStore.findByFinding(finding.fingerprint);
-    if (!options.findingFingerprint && existing && ["validated", "approved", "published"].includes(existing.state)) {
+    if (!options.findingFingerprint && existing && ["validated", "approved", "published", "escalated", "rejected"].includes(existing.state)) {
       skipped += 1;
+      continue;
+    }
+    // OPS-003 dead-letter: a job that has already failed maxAttempts times is
+    // not retried automatically; it requires human intervention.
+    const priorFailures = existing?.history.filter((t) => t.to === "failed").length ?? 0;
+    if (!options.findingFingerprint && existing?.state === "failed" && priorFailures >= maxAttempts) {
+      deadLettered += 1;
+      await options.audit?.record({
+        repository: options.repository,
+        jobId: existing.id,
+        findingFingerprint: finding.fingerprint,
+        action: "sweep.dead-letter",
+        actor,
+        detail: { failures: priorFailures, maxAttempts }
+      });
       continue;
     }
     const result = await runRemediationPipeline(finding, {
@@ -134,16 +162,49 @@ export async function runRemediationSweep(
       files,
       validation: { baseFiles: files }
     });
+    // Preserve attempt history across sweeps: the pipeline creates a fresh
+    // job, so graft the prior job's history on with an explicit retry seam.
+    if (existing && existing.id === result.job.id) {
+      result.job = {
+        ...result.job,
+        history: [
+          ...existing.history,
+          {
+            from: existing.state,
+            to: "planned" as const,
+            at: new Date().toISOString(),
+            actor,
+            note: "remediation retry"
+          },
+          ...result.job.history
+        ],
+        createdAt: existing.createdAt
+      };
+    }
     await options.jobStore.save(result.job);
     if (result.outcome === "validated") {
       await options.findingsStore.updateStatus(finding.fingerprint, "fix-validated", { actor });
     }
+    await options.audit?.record({
+      repository: options.repository,
+      jobId: result.job.id,
+      findingFingerprint: finding.fingerprint,
+      action: `sweep.${result.outcome}`,
+      actor,
+      detail: {
+        state: result.job.state,
+        action: result.job.plan?.action ?? null,
+        patchFiles: result.job.patch?.files.map((f) => f.path) ?? [],
+        attempt: priorFailures + 1
+      }
+    });
     results.push(result);
   }
 
   return {
     candidates: candidates.length,
     skipped,
+    deadLettered,
     results,
     report: buildRemediationBatchReport(options.repository, results)
   };
