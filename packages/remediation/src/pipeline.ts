@@ -5,7 +5,7 @@ import type { RemediationPolicy } from "./policy.js";
 import { reviewRemediationPatch } from "./review.js";
 import { createRemediationJob, transition } from "./state-machine.js";
 import { validatePatch, type PatchValidationContext } from "./validator.js";
-import type { GeneratedPatch, RemediationJob } from "./types.js";
+import type { GeneratedPatch, RemediationAction, RemediationJob } from "./types.js";
 
 export interface RunRemediationOptions extends PlanRemediationOptions {
   repository: string;
@@ -16,6 +16,8 @@ export interface RunRemediationOptions extends PlanRemediationOptions {
   validation?: PatchValidationContext;
   /** Patch generator; defaults to the deterministic dependency-bump generator. */
   generator?: PatchGenerator;
+  /** Per-action generator overrides (e.g. AI generator for code-patch). */
+  generators?: Partial<Record<RemediationAction, PatchGenerator>>;
   jobId?: string;
   now?: Date;
 }
@@ -58,7 +60,9 @@ export async function runRemediationPipeline(
     return { job, outcome: "escalated" };
   }
 
-  const generator = options.generator ?? deterministicDependencyBumpGenerator;
+  const generator = options.generators?.[plan.action]
+    ?? options.generator
+    ?? deterministicDependencyBumpGenerator;
   let patch: GeneratedPatch;
   try {
     patch = await generator.generate({

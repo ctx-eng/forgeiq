@@ -17,6 +17,7 @@ export { resolveReviewBudget, selectModelContexts, DEFAULT_REVIEW_BUDGET } from 
 export type { ResolvedReviewBudget, ModelContextSelection } from "./budget.js";
 export { summarizeModelUsage } from "./usage.js";
 export type {
+  ChangedSourceContext,
   ReviewModelProvider,
   ReviewModelResponse,
   ReviewBudget,

@@ -46,3 +46,6 @@ export type { RemediationJobStore, PgPoolLike } from "./job-store.js";
 
 export { publishRemediationJob, RemediationPublishError } from "./publish.js";
 export type { PublishRemediationJobOptions, PublishRemediationJobResult } from "./publish.js";
+
+export { createAiPatchGenerator } from "./ai-patch.js";
+export type { AiPatchGeneratorOptions } from "./ai-patch.js";

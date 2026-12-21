@@ -74,10 +74,10 @@ Delivered (`@forgeiq/remediation` package):
 - [x] Pipeline orchestration `runRemediationPipeline` → jobs stop at `validated`, never publish/merge
 - [x] Batch reporting (`buildRemediationBatchReport`, markdown + JSON) and `forgeiq security-remediate` CLI command (dependency findings from the findings store → validated patches; `--finding` for single runs). Verified end-to-end against a fixture checkout.
 - [x] Durable remediation job store (`RemediationJobStore`: InMemory/JSONL/Postgres `remediation_jobs` table) + `--job-store` CLI option; validated findings transition to `fix-validated`; re-runs skip already-remediated findings
+- [x] AI-003 AI patch providers: `createAiPatchGenerator` wraps any `ReviewModelProvider` (OpenAI/Anthropic/Gemini) for `code-patch` actions — untrusted output filtered to target paths, then deterministic validation + independent review; `generators` per-action dispatch in the pipeline
 
 Remaining:
 
-- [ ] AI-003 AI patch providers for code-security/code-quality findings (interface ready; `allowCodePatch` gate exists)
 - [ ] AI-004 Isolated execution environment for repo code/tests (containers — process timeouts are not a boundary)
 - [ ] Test/lint/typecheck execution during validation (needs sandbox first)
 - [ ] Lockfile regeneration in patches (currently manifest-only bumps)

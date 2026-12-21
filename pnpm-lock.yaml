@@ -304,6 +304,9 @@ importers:
       '@forgeiq/github':
         specifier: workspace:*
         version: link:../github
+      '@forgeiq/reviewer':
+        specifier: workspace:*
+        version: link:../reviewer
       '@forgeiq/security':
         specifier: workspace:*
         version: link:../security
