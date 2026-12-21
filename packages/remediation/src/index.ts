@@ -1,0 +1,34 @@
+export type {
+  GeneratedPatch,
+  PatchFile,
+  RemediationAction,
+  RemediationContext,
+  RemediationJob,
+  RemediationPlan,
+  RemediationState,
+  ReviewReport,
+  StateTransition,
+  ValidationCheck,
+  ValidationReport
+} from "./types.js";
+export { type SecurityFinding } from "./types.js";
+
+export { canTransition, createRemediationJob, RemediationStateError, transition } from "./state-machine.js";
+
+export { DEFAULT_REMEDIATION_POLICY, evaluateRemediationPolicy } from "./policy.js";
+export type { PolicyDecision, RemediationPolicy } from "./policy.js";
+
+export { planRemediation } from "./planner.js";
+export type { PlanRemediationOptions } from "./planner.js";
+
+export { bumpDependencyRange, deterministicDependencyBumpGenerator } from "./patcher.js";
+export type { PatchGenerator } from "./patcher.js";
+
+export { pathMatchesPattern, validatePatch } from "./validator.js";
+export type { PatchValidationContext } from "./validator.js";
+
+export { reviewRemediationPatch } from "./review.js";
+export type { IndependentReviewContext } from "./review.js";
+
+export { runRemediationPipeline } from "./pipeline.js";
+export type { RemediationPipelineResult, RunRemediationOptions } from "./pipeline.js";

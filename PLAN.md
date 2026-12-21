@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | Phase 1 — Security foundation (P0) | SEC-001…SEC-007 | ✅ Complete (`ba0840b`) |
 | Phase 2 — Malware & code quality (P1) | SEC-008…SEC-011, QLT-001…QLT-004 | 🔶 In progress |
-| Phase 3 — AI remediation (P1) | AI-001…AI-007 | ⬜ Pending |
+| Phase 3 — AI remediation (P1) | AI-001…AI-007 | 🔶 In progress |
 | Phase 4 — Automated fix PRs (P1) | PR-001…PR-007 | ⬜ Pending |
 | Phase 5 — Production readiness (P2) | OPS-001…OPS-007 | ⬜ Pending |
 
@@ -61,17 +61,25 @@ Remaining:
 
 **Exit criteria:** reproducible security and quality findings with source evidence.
 
-## Phase 3 — AI remediation (P1)
+## Phase 3 — AI remediation (P1) — IN PROGRESS
 
-- [ ] AI-001 Remediation contracts and state machine
-- [ ] AI-002 Finding-to-remediation planning
-- [ ] AI-003 Minimal patch generation (reuse model router + specialist review)
-- [ ] AI-004 Isolated execution environment (never run repo code in privileged worker)
-- [ ] AI-005 Test/scanner validation of patches
-- [ ] AI-006 Independent patch review
-- [ ] AI-007 Remediation approval policies
+Delivered (`@forgeiq/remediation` package):
 
-**Exit criteria:** generated patches reproducible, validated, traceable to an original finding.
+- [x] AI-001 Remediation contracts + strict state machine (`planned → patch-generated → validating → validated → approved → published`, plus `failed`/`rejected`/`escalated`)
+- [x] AI-007 Remediation policy implementing the PR-generation table (malware/secret always escalate; dep bumps allowed; code patches off by default; path allowlist + size limits; approval required for all)
+- [x] AI-002 Finding→remediation planner (`planRemediation`, deterministic, side-effect free)
+- [x] AI-003 `PatchGenerator` interface + deterministic dependency-bump generator (format-preserving manifest rewrite, fixedVersion from advisory evidence)
+- [x] AI-005 Deterministic patch validation (non-empty, size, path allowlist, manifest parseability, dependency-scope verification against base files)
+- [x] AI-006 Independent review pass (fingerprint linkage, state, validation-gate re-check)
+- [x] Pipeline orchestration `runRemediationPipeline` → jobs stop at `validated`, never publish/merge
+
+Remaining:
+
+- [ ] AI-003 AI patch providers for code-security/code-quality findings (interface ready; `allowCodePatch` gate exists)
+- [ ] AI-004 Isolated execution environment for repo code/tests (containers — process timeouts are not a boundary)
+- [ ] Test/lint/typecheck execution during validation (needs sandbox first)
+- [ ] Lockfile regeneration in patches (currently manifest-only bumps)
+- [ ] CLI/worker wiring to run pipelines from stored findings
 
 ## Phase 4 — Automated fix PRs (P1)
 

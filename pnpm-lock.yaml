@@ -291,6 +291,15 @@ importers:
         specifier: ^8.16.3
         version: 8.23.1
 
+  packages/remediation:
+    dependencies:
+      '@forgeiq/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@forgeiq/security':
+        specifier: workspace:*
+        version: link:../security
+
   packages/repository-intel:
     dependencies:
       '@forgeiq/contracts':
