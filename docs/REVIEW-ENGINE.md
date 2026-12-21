@@ -96,14 +96,14 @@ The CLI does not accept raw API-key values. Cost is reported as unknown unless b
 - Specialist prompts improve separation of concerns but do not make the model output authoritative.
 - Default CI and unit tests use mock transports and never make live model calls.
 - Live interoperability is verified only through the opt-in `test:live` command, with an explicitly named account/model and an external redacted fixture.
-- The repository includes a small human-reviewed synthetic golden corpus. Precision, recall and false-positive metrics are reported per specialist through `calculateQualityMetrics`.
+- The repository includes a synthetic golden corpus (`GOLDEN_REVIEW_CORPUS`, 205 cases: 21 positive and 20 negative/hard-negative per specialist) with explicit false-positive labels, per-case `development`/`heldout` splits selectable via `selectGoldenReviewCorpus`, and provenance labels. Precision, recall, false-positive metrics and case denominators are reported per specialist through `calculateQualityMetrics`/`formatQualityReport`; `compareQualityResults`/`formatQualityComparison` diff baseline vs candidate evaluations for model/provider/prompt changes. Human reviewer sign-off and a recorded held-out live run remain open before hosted AI enablement.
 - Live provider interoperability must be tested separately for each configured account, model and gateway.
 
 ## Live and quality gate procedure
 
 1. Use a synthetic or redacted fixture outside the repository. Do not place real source, tokens or provider credentials in repository files.
 2. Store the API key in a secret manager or environment variable; use `FORGEIQ_LIVE_KEY_ENV` to select the variable name.
-3. Set `FORGEIQ_LIVE_SMOKE=1`, `FORGEIQ_LIVE_ACCOUNT`, `FORGEIQ_MODEL`, and `FORGEIQ_LIVE_FIXTURE` explicitly.
+3. Set `FORGEIQ_LIVE_SMOKE=1`, `FORGEIQ_LIVE_ACCOUNT`, `FORGEIQ_MODEL`, and `FORGEIQ_LIVE_FIXTURE` explicitly. For a golden-corpus run, set `FORGEIQ_LIVE_CORPUS=golden` instead of `FORGEIQ_LIVE_FIXTURE` and choose `FORGEIQ_LIVE_CORPUS_SPLIT=heldout` (default), `development`, or `all`.
 4. Run `pnpm --filter @forgeiq/reviewer test:live`.
 5. Record the provider, gateway label, account label, model ID, API mode, structured-output mode, precision, recall and false-positive report for each approved specialist.
 

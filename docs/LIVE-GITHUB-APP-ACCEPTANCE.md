@@ -26,8 +26,9 @@ secrets or source that may not be posted to GitHub.
 7. Repeat the runner and confirm the existing head-marker review prevents a duplicate review.
 8. Confirm stale, closed and draft jobs are skipped or rejected according to the queue and publisher
    outcomes.
-9. If AI review is in scope, run the separately approved live-provider gate with a redacted fixture.
-10. Have a human reviewer inspect the synthetic findings and record approval.
+9. If check-run publishing is in scope, set `FORGEIQ_LIVE_GITHUB_CHECK_POLICY=advisory` (or `blocking`) so the runner also verifies check-run publication, duplicate suppression and stale-head rejection; the App installation then needs `checks:write`.
+10. If AI review is in scope, run the separately approved live-provider gate with a redacted fixture.
+11. Have a human reviewer inspect the synthetic findings and record approval.
 
 ## Acceptance Record
 
@@ -42,6 +43,7 @@ Do not record credentials, private keys, installation tokens, webhook bodies or 
 | Added-line inline comment | **Blocked** - no synthetic pull request line or human review was available. |
 | Duplicate delivery suppression | **Blocked** - no live repeated delivery ID was executed. |
 | Stale/closed/draft safety | **Blocked** - the live runner has checks for these outcomes, but no live disposable PR was available to exercise them. |
+| Check-run publication | **Blocked** - `FORGEIQ_LIVE_GITHUB_CHECK_POLICY` support exists in the live runner but no live disposable PR or `checks:write` installation was available. |
 | Human review | **Blocked** - reviewer identity and approval/dismissal are pending external execution. |
 | AI opt-in (if applicable) | **Not applicable** - no live AI provider review is required for the synthetic static finding. |
 

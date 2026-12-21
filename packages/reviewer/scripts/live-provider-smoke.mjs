@@ -3,13 +3,15 @@ import { resolve } from "node:path";
 import {
   AnthropicReviewProvider,
   GeminiReviewProvider,
+  GOLDEN_REVIEW_CORPUS,
   OpenAICompatibleReviewProvider,
   OpenAIResponsesReviewProvider,
   calculateQualityMetrics,
   evaluateQualityGate,
   formatQualityReport,
   redactSecretsFromSource,
-  RELEASE_QUALITY_THRESHOLDS
+  RELEASE_QUALITY_THRESHOLDS,
+  selectGoldenReviewCorpus
 } from "../dist/index.js";
 
 if (process.env.FORGEIQ_LIVE_SMOKE !== "1") {
@@ -27,23 +29,36 @@ const defaultKeyEnv = providerName === "anthropic"
 const keyEnv = process.env.FORGEIQ_LIVE_KEY_ENV ?? defaultKeyEnv;
 const apiKey = process.env[keyEnv];
 const fixturePath = process.env.FORGEIQ_LIVE_FIXTURE;
+const corpusMode = process.env.FORGEIQ_LIVE_CORPUS?.trim() || "fixture";
+const corpusSplit = process.env.FORGEIQ_LIVE_CORPUS_SPLIT?.trim() || "heldout";
+
+if (!["fixture", "golden"].includes(corpusMode)) {
+  throw new Error(`Unsupported FORGEIQ_LIVE_CORPUS value: ${corpusMode}`);
+}
+if (corpusMode === "golden" && !["development", "heldout", "all"].includes(corpusSplit)) {
+  throw new Error(`Unsupported FORGEIQ_LIVE_CORPUS_SPLIT value: ${corpusSplit}`);
+}
 
 if (!account) throw new Error("FORGEIQ_LIVE_ACCOUNT is required and must name the explicitly approved account.");
 if (!model) throw new Error("FORGEIQ_MODEL is required.");
 if (!apiKey) throw new Error(`Environment variable ${keyEnv} is not set.`);
-if (!fixturePath) throw new Error("FORGEIQ_LIVE_FIXTURE must point to a redacted external JSON fixture.");
+if (corpusMode === "fixture" && !fixturePath) {
+  throw new Error("FORGEIQ_LIVE_FIXTURE must point to a redacted external JSON fixture.");
+}
 const structuredOutput = process.env.FORGEIQ_LIVE_STRUCTURED_OUTPUT === "json_object" ? "json_object" : "json_schema";
 const gateway = process.env.FORGEIQ_LIVE_GATEWAY?.trim() || "default-openai-compatible";
-const resolvedFixturePath = resolve(fixturePath);
 const repoRootPath = await realpath(resolve(new URL("../../../", import.meta.url).pathname));
-let canonicalFixturePath;
-try {
-  canonicalFixturePath = await realpath(resolvedFixturePath);
-} catch {
-  throw new Error("FORGEIQ_LIVE_FIXTURE could not be resolved.");
-}
-if (canonicalFixturePath === repoRootPath || canonicalFixturePath.startsWith(`${repoRootPath}/`)) {
-  throw new Error("FORGEIQ_LIVE_FIXTURE must be outside the repository.");
+let canonicalFixturePath = null;
+if (corpusMode === "fixture") {
+  const resolvedFixturePath = resolve(fixturePath);
+  try {
+    canonicalFixturePath = await realpath(resolvedFixturePath);
+  } catch {
+    throw new Error("FORGEIQ_LIVE_FIXTURE could not be resolved.");
+  }
+  if (canonicalFixturePath === repoRootPath || canonicalFixturePath.startsWith(`${repoRootPath}/`)) {
+    throw new Error("FORGEIQ_LIVE_FIXTURE must be outside the repository.");
+  }
 }
 
 const parseThreshold = (name, fallback) => {
@@ -60,10 +75,25 @@ const thresholds = {
 };
 
 let fixture;
-try {
-  fixture = JSON.parse(await readFile(canonicalFixturePath, "utf8"));
-} catch {
-  throw new Error("FORGEIQ_LIVE_FIXTURE could not be read or parsed.");
+if (corpusMode === "golden") {
+  const corpusCases = corpusSplit === "all"
+    ? [...GOLDEN_REVIEW_CORPUS]
+    : selectGoldenReviewCorpus(corpusSplit);
+  fixture = {
+    cases: corpusCases.map((entry) => ({
+      id: entry.id,
+      specialist: entry.specialist,
+      source: entry.source,
+      expectedFindings: entry.expectedFindings,
+      falsePositiveLabels: entry.falsePositiveLabels
+    }))
+  };
+} else {
+  try {
+    fixture = JSON.parse(await readFile(canonicalFixturePath, "utf8"));
+  } catch {
+    throw new Error("FORGEIQ_LIVE_FIXTURE could not be read or parsed.");
+  }
 }
 const specialists = new Set(["security", "correctness", "reliability", "performance", "testing"]);
 if (!fixture || typeof fixture !== "object" || !Array.isArray(fixture.cases)) {
@@ -123,7 +153,7 @@ for (const entry of fixture.cases) {
     specialist: entry.specialist,
     changedFiles: [{
       path: "redacted/sample.ts",
-      changedRanges: [{ start: 1, end: 1 }],
+      changedRanges: [{ start: 1, end: corpusMode === "golden" ? entry.source.split(/\r?\n/).length : 1 }],
       source: redactSecretsFromSource(entry.source),
       relatedTests: [],
       importedBy: [],
@@ -145,7 +175,7 @@ const apiMode = providerName === "openai-compatible"
   : providerName === "openai-responses"
     ? "responses"
     : providerName;
-process.stdout.write(`provider=${providerName} gateway=${gateway} account=${account} model=${model} api_mode=${apiMode} structured_output=${providerName === "anthropic" || providerName === "gemini" ? "provider-native-json" : structuredOutput}\n`);
+process.stdout.write(`provider=${providerName} gateway=${gateway} account=${account} model=${model} api_mode=${apiMode} structured_output=${providerName === "anthropic" || providerName === "gemini" ? "provider-native-json" : structuredOutput} corpus=${corpusMode}${corpusMode === "golden" ? ` split=${corpusSplit}` : ""}\n`);
 
 const gate = evaluateQualityGate(result, thresholds);
 if (!gate.passed) {

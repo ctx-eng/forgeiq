@@ -77,6 +77,8 @@ function collectImpactedFiles(
 export interface RepositoryContextReportOptions {
   /** Optional architecture policy document evaluated against the full repository graph. */
   policies?: ArchitecturePolicyDocument;
+  /** Optional findings store for persisting lifecycle states across evaluations. */
+  findingsStore?: import("./findings-store.js").FindingsStore;
 }
 
 export async function createRepositoryContextReport(
@@ -138,8 +140,25 @@ export async function createRepositoryContextReport(
   }
   if (coverage?.fileLimitReached) warnings.push("The source-file walk reached its configured maximum, so language coverage may be incomplete.");
 
+  // Collect scanned paths for coverage-aware finding lifecycle reconciliation.
+  // This enables distinguishing "fixed" (scanned, no longer violating) from
+  // "unscanned" (not scanned, can't determine if fixed).
+  const scannedPaths = new Set<string>();
+  for (const file of index.files) scannedPaths.add(file.path);
+  for (const edge of index.dependencyEdges) {
+    scannedPaths.add(edge.from);
+    scannedPaths.add(edge.to);
+  }
+  for (const edge of index.packageEdges) {
+    scannedPaths.add(edge.from);
+    scannedPaths.add(edge.to);
+  }
+
   const policyEvaluation = options.policies
-    ? evaluateArchitecturePolicies(index, options.policies)
+    ? await evaluateArchitecturePolicies(index, options.policies, {
+        ...(options.findingsStore ? { store: options.findingsStore } : {}),
+        ...(scannedPaths.size > 0 ? { scannedPaths: [...scannedPaths] } : {}),
+      })
     : undefined;
   if (policyEvaluation) {
     warnings.push(...policyEvaluation.warnings);

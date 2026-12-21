@@ -34,9 +34,35 @@ Deploy the separate `forgeiq-github-review-worker` Render worker from `apps/work
 | `FORGEIQ_WORKER_MAX_FILES` | no | `10000` | Maximum pull-request files fetched for review |
 | `FORGEIQ_WORKER_MAX_INLINE_COMMENTS` | no | `50` | Maximum inline review comments |
 | `FORGEIQ_WORKER_CHECKOUT_TIMEOUT_MS` | no | `120000` | Isolated checkout timeout |
+| `FORGEIQ_WORKER_CHECK_POLICY` | no | disabled | `advisory` or `blocking`; publishes a "ForgeIQ review" check run on the exact PR head |
+| `FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY` | no | `high` | Minimum severity that fails a blocking check; requires `blocking` policy |
 | `FORGEIQ_WORKER_ID` | no | generated UUID | Stable or instance-specific worker identity |
 
 Each secret may also be supplied as a mounted file with an environment variable ending in `_FILE`.
+
+Check runs are disabled unless `FORGEIQ_WORKER_CHECK_POLICY` is set. `advisory` publishes a check whose conclusion is `neutral` when findings exist (it never blocks merges); `blocking` publishes `failure` when findings meet or exceed `FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY` (default `high`). Check output contains only counts and severity totals — never finding evidence or source text — and publication is skipped for closed or draft pull requests and stale heads.
+
+### Optional hosted AI review
+
+By default the worker publishes deterministic findings only. Setting `FORGEIQ_WORKER_AI_REVIEW=true` opts the worker into the specialist AI review passes used by the CLI, subject to an approved source-code disclosure policy and the golden-corpus quality gate (`FORGEIQ_LIVE_CORPUS=golden` live evaluation). The API key is referenced by variable name and resolved through `SecretManager`, so `FORGEIQ_WORKER_AI_API_KEY_ENV` may also point at a `<NAME>_FILE` mounted secret.
+
+| Variable | Required when enabled | Default | Purpose |
+|---|---:|---:|---|
+| `FORGEIQ_WORKER_AI_REVIEW` | yes | disabled | Set `true` to enable hosted AI review |
+| `FORGEIQ_WORKER_AI_MODEL` | yes | none | Model identifier sent to the provider |
+| `FORGEIQ_WORKER_AI_PROVIDER` | no | `openai-compatible` | `openai-compatible`, `openai-responses`, `anthropic`, or `gemini` |
+| `FORGEIQ_WORKER_AI_API_KEY_ENV` | no | provider default (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`) | Name of the environment variable or mounted secret holding the API key |
+| `FORGEIQ_WORKER_AI_BASE_URL` | no | provider default | Provider API root override |
+| `FORGEIQ_WORKER_AI_MAX_MODEL_CALLS` | no | `5` | Specialist passes per review, 1–5 |
+| `FORGEIQ_WORKER_AI_SPECIALISTS` | no | all five | Comma-separated subset of `security,correctness,reliability,performance,testing` |
+| `FORGEIQ_WORKER_AI_TIMEOUT_MS` | no | `45000` | Per-request timeout, 1000–180000 |
+| `FORGEIQ_WORKER_AI_MAX_RETRIES` | no | `2` | Retry limit, 0–5 |
+| `FORGEIQ_WORKER_AI_MAX_OUTPUT_TOKENS` | no | `2500` | Maximum model output tokens, 128–16000 |
+| `FORGEIQ_WORKER_AI_STRUCTURED_OUTPUT` | no | `json_schema` | `json_schema` or `json_object` |
+| `FORGEIQ_MAX_AI_FILES` / `FORGEIQ_MAX_AI_CONTEXT_FILES` / `FORGEIQ_MAX_AI_INPUT_CHARS` | no | `20` / `40` / `400000` | Aggregate model input budget, shared with the CLI |
+
+Model usage and per-pass failures are recorded in the review result's `modelUsage` and `warnings`; deterministic findings are always preserved when a provider pass fails.
+
 The worker applies the same migrations used by the webhook, with a transaction advisory lock. `SIGINT`
 and `SIGTERM` stop new claims, wait for an in-flight claim to finish, close the PostgreSQL pool, and exit.
 If shutdown interrupts processing, the existing lease and heartbeat semantics allow another worker to reclaim

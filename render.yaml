@@ -60,6 +60,10 @@ services:
         value: 50
       - key: FORGEIQ_WORKER_CHECKOUT_TIMEOUT_MS
         value: 120000
+      - key: FORGEIQ_WORKER_CHECK_POLICY
+        sync: false
+      - key: FORGEIQ_WORKER_CHECK_BLOCKING_SEVERITY
+        sync: false
       - key: FORGEIQ_POSTGRES_POOL_MAX
         value: 10
       - key: FORGEIQ_POSTGRES_IDLE_TIMEOUT_MS

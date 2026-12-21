@@ -132,13 +132,17 @@ test("reports language coverage for recognized but unsupported sources", async (
     await writeFile(path.join(root, "notes.md"), "# not a source file\n");
 
     const index = await scanRepository(root, { cache: false, maxFileBytes: 1_000_000 });
-    assert.deepEqual(index.languageCoverage.supported, { python: 1, typescript: 1 });
-    assert.deepEqual(index.languageCoverage.unsupported, { ".go": 1, ".java": 1, ".rs": 1 });
+    assert.deepEqual(index.languageCoverage.supported, { go: 1, python: 1, rust: 1, typescript: 1 });
+    assert.deepEqual(index.languageCoverage.unsupported, { ".java": 1 });
     assert.equal(index.languageCoverage.oversizedSkipped, 1);
     assert.equal(index.languageCoverage.fileLimitReached, false);
-    // Unsupported files are never indexed or graphed.
-    assert.ok(!index.files.some((file) => /\.(go|rs|java)$/.test(file.path)));
-    assert.equal(index.cache.scannedFiles, 2);
+    // Adapter-supported files are indexed; unsupported files are not.
+    const rustFile = index.files.find((file) => file.path === "svc/lib.rs");
+    assert.equal(rustFile?.language, "rust");
+    const goFile = index.files.find((file) => file.path === "svc/main.go");
+    assert.equal(goFile?.language, "go");
+    assert.ok(!index.files.some((file) => file.path.endsWith(".java")));
+    assert.equal(index.cache.scannedFiles, 4);
 
     const report = await createRepositoryContextReport(index, {
       repositoryRoot: root,
@@ -149,7 +153,7 @@ test("reports language coverage for recognized but unsupported sources", async (
     assert.ok(report.warnings.some((warning) => warning.includes("without an analysis adapter")));
     const markdown = renderMarkdownReport(report);
     assert.ok(markdown.includes("## Language coverage"));
-    assert.ok(markdown.includes(".go: 1 file(s)"));
+    assert.ok(markdown.includes(".java: 1 file(s)"));
     assert.ok(markdown.includes("skipped for exceeding the size limit"));
   } finally {
     await rm(root, { recursive: true, force: true });

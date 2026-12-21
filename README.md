@@ -66,9 +66,9 @@ The reviewer can run five sequential specialist passes:
 
 ### Repository and monorepo analysis
 
-- Scans TypeScript/JavaScript and Python source files without running package scripts or build tools.
-- Parses imports, re-exports, symbols and source locations through a language-adapter contract; TypeScript/JavaScript uses the TypeScript Compiler API and Python uses a conservative line-oriented parser.
-- Resolves relative imports, TypeScript `paths` aliases, workspace package imports and Python module paths (`.py`/`.pyi`, `__init__.py` packages, relative `from .. import x` forms).
+- Scans TypeScript/JavaScript, Python, Rust and Go source files without running package scripts or build tools.
+- Parses imports, re-exports, symbols and source locations through a language-adapter contract; TypeScript/JavaScript uses the TypeScript Compiler API, while Python, Rust and Go use conservative line-oriented parsers.
+- Resolves relative imports, TypeScript `paths` aliases, workspace package imports, Python module paths (`.py`/`.pyi`, `__init__.py` packages, relative `from .. import x` forms), Rust module paths (`crate::`/`self::`/`super::`, `mod` declarations, `foo.rs`/`foo/mod.rs` layouts) and Go package paths (`./`/`../` specifiers and module paths declared by `go.mod`).
 - Understands common `package.json#exports` forms, including conditional exports and subpath wildcards.
 - Reads pnpm workspace patterns and npm/Yarn `workspaces` patterns.
 - Builds workspace dependency edges and records package ownership.
@@ -185,9 +185,11 @@ pnpm --filter @forgeiq/reviewer test:live
 
 Set the selected key environment variable (for example `OPENAI_API_KEY`) in the shell or secret manager. The fixture is a local, redacted JSON file outside the repository. It must contain `{ "cases": [{ "id": "<unique-case-id>", "specialist": "security|correctness|reliability|performance|testing", "source": "<synthetic redacted source>", "expectedFindings": [...], "falsePositiveLabels": [...] }] }`. Live runs report precision, recall and false-positive counts per specialist, but never print API keys, provider responses, source text or fixture contents.
 
+To evaluate the checked-in golden corpus instead of an external fixture, set `FORGEIQ_LIVE_CORPUS=golden` and optionally `FORGEIQ_LIVE_CORPUS_SPLIT=heldout` (the default), `development`, or `all`; `FORGEIQ_LIVE_FIXTURE` is not required in this mode. The held-out split is the release-gate corpus and must not be used for prompt or provider tuning; the run prints `corpus=golden split=<split>` in its metadata line for the recorded report.
+
 Live release quality defaults to at least 80% precision and recall with no more than one false positive per specialist and in the aggregate. The gate fails unless the external fixture covers every specialist and all thresholds pass. Threshold overrides must be explicitly approved for a release and use `FORGEIQ_MIN_LIVE_PRECISION`, `FORGEIQ_MIN_LIVE_RECALL`, and `FORGEIQ_MAX_LIVE_FALSE_POSITIVES`.
 
-The human-reviewed repository corpus is exported by `@forgeiq/reviewer` as `GOLDEN_REVIEW_CORPUS`. It contains small synthetic redacted examples and explicit false-positive labels. It is evaluated with `calculateQualityMetrics(corpus, reviewResults)` and rendered with `formatQualityReport(result)`.
+The human-reviewed repository corpus is exported by `@forgeiq/reviewer` as `GOLDEN_REVIEW_CORPUS` (205 synthetic redacted cases: 21 expected-positive and 20 negative/hard-negative per specialist, each tagged `development` or `heldout` via `selectGoldenReviewCorpus`). It is evaluated with `calculateQualityMetrics(corpus, reviewResults)` and rendered with `formatQualityReport(result)`, which reports per-specialist and aggregate case denominators alongside precision, recall and false-positive counts. Baseline-vs-candidate comparisons for model/provider/prompt changes are available through `compareQualityResults` and `formatQualityComparison`. Cases carry a `provenance` label; held-out cases must not be used for prompt or provider tuning. The corpus meets the 20/20 per-specialist target and still requires human reviewer sign-off and a recorded held-out live evaluation before hosted AI is enabled by default.
 
 Supported live surface:
 

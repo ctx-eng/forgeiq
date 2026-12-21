@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateQualityMetrics, evaluateQualityGate, RELEASE_QUALITY_THRESHOLDS } from "./quality.js";
+import { calculateQualityMetrics, compareQualityResults, evaluateQualityGate, formatQualityComparison, formatQualityReport, RELEASE_QUALITY_THRESHOLDS } from "./quality.js";
 
 test("reports precision, recall and false positives per specialist", () => {
   const corpus = [{
@@ -105,4 +105,41 @@ test("matches live findings only to the corresponding fixture case", () => {
   assert.equal(security?.truePositives, 0);
   assert.equal(security?.falsePositives, 1);
   assert.equal(security?.falseNegatives, 2);
+});
+
+test("compareQualityResults reports per-specialist and aggregate deltas plus regressions", () => {
+  const corpus = [{
+    id: "security",
+    specialist: "security" as const,
+    source: "example",
+    expectedFindings: [{ evidence: "bad", category: "security" }]
+  }];
+  const baseline = calculateQualityMetrics(corpus, [{
+    specialist: "security",
+    findings: [{ evidence: "bad", category: "security" }]
+  }]);
+  const candidate = calculateQualityMetrics(corpus, [{
+    specialist: "security",
+    findings: [{ evidence: "hallucinated", category: "security" }]
+  }]);
+  const comparison = compareQualityResults(baseline, candidate);
+  const security = comparison.entries.find((entry) => entry.key === "security");
+  assert.ok(security);
+  assert.equal(security.delta.truePositives, -1);
+  assert.equal(security.delta.falsePositives, 1);
+  assert.equal(security.delta.falseNegatives, 1);
+  assert.equal(security.delta.precision, -1);
+  assert.equal(security.delta.recall, -1);
+  assert.ok(comparison.regressions.some((line) => line.startsWith("security:")));
+  assert.ok(comparison.regressions.some((line) => line.startsWith("aggregate:")));
+  assert.match(formatQualityComparison(comparison), /baseline → candidate/);
+});
+
+test("compareQualityResults yields null rate deltas without denominators", () => {
+  const empty = calculateQualityMetrics([], []);
+  const comparison = compareQualityResults(empty, empty);
+  const security = comparison.entries.find((entry) => entry.key === "security");
+  assert.equal(security?.delta.precision, null);
+  assert.equal(security?.delta.recall, null);
+  assert.deepEqual(comparison.regressions, []);
 });

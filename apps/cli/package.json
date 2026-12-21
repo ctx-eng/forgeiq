@@ -10,14 +10,18 @@
     "@forgeiq/contracts": "workspace:*",
     "@forgeiq/coverage": "workspace:*",
     "@forgeiq/git": "workspace:*",
-    "@forgeiq/repository-intel": "workspace:*",
     "@forgeiq/github": "workspace:*",
-    "@forgeiq/reviewer": "workspace:*"
+    "@forgeiq/repository-intel": "workspace:*",
+    "@forgeiq/reviewer": "workspace:*",
+    "pg": "^8.11.0"
   },
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
     "test": "node --test dist/*.test.js",
     "start": "node dist/cli.js"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   }
 }

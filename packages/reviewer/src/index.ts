@@ -27,6 +27,6 @@ export type {
 } from "./types.js";
 
 export { redactSecretsFromSource } from "./redaction.js";
-export { calculateQualityMetrics, evaluateQualityGate, formatQualityReport, RELEASE_QUALITY_THRESHOLDS } from "./quality.js";
-export type { GoldenReviewCase, GoldenReviewFinding, GoldenReviewResult, QualityMetrics, QualityGateResult, ReviewQualityThresholds, SpecialistReviewResult } from "./quality.js";
-export { GOLDEN_REVIEW_CORPUS } from "./golden-corpus.js";
+export { calculateQualityMetrics, compareQualityResults, evaluateQualityGate, formatQualityComparison, formatQualityReport, RELEASE_QUALITY_THRESHOLDS } from "./quality.js";
+export type { GoldenReviewCase, GoldenReviewFinding, GoldenReviewResult, GoldenReviewSplit, QualityComparison, QualityComparisonDelta, QualityComparisonEntry, QualityMetrics, QualityGateResult, ReviewQualityThresholds, SpecialistReviewResult } from "./quality.js";
+export { GOLDEN_REVIEW_CORPUS, selectGoldenReviewCorpus } from "./golden-corpus.js";

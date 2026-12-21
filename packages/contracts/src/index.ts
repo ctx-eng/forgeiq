@@ -1,6 +1,6 @@
 export const CONTRACTS_VERSION = "0.2.4" as const;
 
-export type SourceLanguage = "typescript" | "tsx" | "javascript" | "jsx" | "python" | "unknown";
+export type SourceLanguage = "typescript" | "tsx" | "javascript" | "jsx" | "python" | "rust" | "go" | "unknown";
 export type GitChangeStatus = "added" | "modified" | "deleted" | "renamed" | "copied" | "unknown";
 export type SymbolKind = "function" | "class" | "interface" | "type" | "enum" | "variable" | "method";
 export type OutputFormat = "markdown" | "json";
