@@ -16,7 +16,7 @@ describe("buildAppManifest", () => {
     assert.equal(manifest.redirect_url, "http://localhost:3000/callback");
     assert.equal(manifest.public, false);
     assert.equal(manifest.default_permissions.contents, "write");
-    assert.equal(manifest.default_permissions.dependabot_alerts, "read");
+    assert.equal(manifest.default_permissions.vulnerability_alerts, "read");
     assert.deepEqual(manifest.default_events, ["pull_request", "push"]);
   });
 });

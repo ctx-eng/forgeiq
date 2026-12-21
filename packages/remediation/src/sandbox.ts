@@ -105,6 +105,11 @@ export interface DockerSandboxOptions {
   cpus?: string;
   /** PID limit passed to `docker run --pids-limit`. */
   pidsLimit?: number;
+  /**
+   * Maximum container executions per executor instance (OPS-005 cost
+   * bound). Once exhausted, execute() throws.
+   */
+  maxExecutions?: number;
 }
 
 const DEFAULT_IMAGE = "node:22-alpine";
@@ -125,6 +130,8 @@ export class DockerSandboxExecutor implements SandboxExecutor {
   private readonly memory: string;
   private readonly cpus: string;
   private readonly pidsLimit: number;
+  private readonly maxExecutions: number | undefined;
+  private executions = 0;
 
   constructor(options: DockerSandboxOptions = {}) {
     this.defaultImage = options.defaultImage ?? DEFAULT_IMAGE;
@@ -132,12 +139,17 @@ export class DockerSandboxExecutor implements SandboxExecutor {
     this.memory = options.memory ?? "512m";
     this.cpus = options.cpus ?? "1";
     this.pidsLimit = options.pidsLimit ?? 256;
+    this.maxExecutions = options.maxExecutions;
   }
 
   async execute(request: SandboxExecutionRequest): Promise<SandboxExecutionResult> {
     if (request.command.length === 0) {
       throw new Error("sandbox command must not be empty");
     }
+    if (this.maxExecutions !== undefined && this.executions >= this.maxExecutions) {
+      throw new Error(`sandbox execution budget exhausted (${this.maxExecutions} runs)`);
+    }
+    this.executions += 1;
     const timeoutMs = Math.min(request.timeoutMs ?? this.defaultTimeoutMs, MAX_TIMEOUT_MS);
     const workdir = request.workdir ?? "/workspace";
     const collect = request.collectPaths !== undefined && request.collectPaths.length > 0;

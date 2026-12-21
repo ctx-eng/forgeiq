@@ -28,7 +28,10 @@ export const FORGEIQ_DEFAULT_PERMISSIONS: Record<string, "read" | "write"> = {
   pull_requests: "write",
   checks: "write",
   metadata: "read",
-  dependabot_alerts: "read",
+  // GitHub App permission slugs (verified against docs.github.com permissions list):
+  vulnerability_alerts covers Dependabot alerts; security_events is NOT a
+  valid app permission — code scanning uses code_scanning_alerts.
+  vulnerability_alerts: "read",
   code_scanning_alerts: "read",
   secret_scanning_alerts: "read"
 };

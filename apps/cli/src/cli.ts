@@ -85,6 +85,8 @@ export interface CliOptions {
   regenLockfile?: string;
   audit?: string;
   maxAttempts?: number;
+  maxFindings?: number;
+  maxSandboxRuns?: number;
   minSeverity?: ReviewSeverity;
   ai: boolean;
   provider: "openai-compatible" | "openai-responses" | "anthropic" | "gemini";
@@ -110,7 +112,7 @@ const VALUE_OPTIONS = new Set([
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
   "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "job-store", "sarif", "blocklist",
   "eslint", "sbom", "gate-severity", "finding",
-  "provider", "policy", "validate-command", "sandbox-image", "regen-lockfile", "audit", "max-attempts"
+  "provider", "policy", "validate-command", "sandbox-image", "regen-lockfile", "audit", "max-attempts", "max-findings", "max-sandbox-runs"
 ]);
 
 const BOOLEAN_OPTIONS = new Set([
@@ -158,6 +160,13 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (maxAttemptsRaw !== undefined) {
     const n = Number(maxAttemptsRaw);
     if (!Number.isInteger(n) || n < 1 || n > 100) throw new Error("--max-attempts must be an integer between 1 and 100.");
+  }
+  for (const flag of ["max-findings", "max-sandbox-runs"] as const) {
+    const raw = values.get(flag);
+    if (raw !== undefined) {
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > 100_000) throw new Error(`--${flag} must be an integer between 1 and 100000.`);
+    }
   }
   const base = values.get("base");
   const head = values.get("head");
@@ -298,6 +307,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     ...(values.get("regen-lockfile") ? { regenLockfile: values.get("regen-lockfile")! } : {}),
     ...(values.get("audit") ? { audit: values.get("audit")! } : {}),
     ...(values.get("max-attempts") ? { maxAttempts: Number(values.get("max-attempts")) } : {}),
+    ...(values.get("max-findings") ? { maxFindings: Number(values.get("max-findings")) } : {}),
+    ...(values.get("max-sandbox-runs") ? { maxSandboxRuns: Number(values.get("max-sandbox-runs")) } : {}),
     ...(values.get("policy") ? { policy: path.resolve(values.get("policy")!) } : {})
   };
 }
@@ -360,6 +371,8 @@ function helpText(): string {
     "  --regen-lockfile <cmd>     Regenerate lockfiles in the sandbox (bridge network for registry access) and merge them into dependency-bump patches, e.g. 'npm install --package-lock-only --ignore-scripts'.",
     "  --audit <path>|postgres    Append-only remediation audit log (JSONL path or 'postgres').",
     "  --max-attempts <n>         Failed-job retry limit before dead-lettering (default 3).",
+    "  --max-findings <n>         Max findings processed per run; the rest defer to the next run.",
+    "  --max-sandbox-runs <n>     Max container executions across --validate-command/--regen-lockfile.",
     "  security-remediate runs the validation pipeline only — it never creates branches or PRs.",
     "",
     "Publish configuration:",
@@ -526,13 +539,18 @@ async function run(options: CliOptions): Promise<void> {
       const codePatchPolicy = codePatchEnabled
         ? { ...DEFAULT_REMEDIATION_POLICY, allowCodePatch: true, allowedPathPatterns: [...DEFAULT_REMEDIATION_POLICY.allowedPathPatterns, "**"] }
         : undefined;
+      // One executor per run enforces the sandbox run budget across both
+      // lockfile regeneration and execution validation.
+      const sandboxExecutor = (options.validateCommand || options.regenLockfile)
+        ? new DockerSandboxExecutor({ ...(options.maxSandboxRuns ? { maxExecutions: options.maxSandboxRuns } : {}) })
+        : undefined;
       let execution: RemediationExecutionCheck | undefined;
       if (options.validateCommand) {
         if (!(await dockerAvailable())) {
           throw new Error("--validate-command requires a working Docker daemon (AI-004 isolated execution).");
         }
         execution = {
-          executor: new DockerSandboxExecutor(),
+          executor: sandboxExecutor!,
           // Run via the image's shell so quoting/arguments work naturally.
           command: ["/bin/sh", "-c", options.validateCommand],
           ...(options.sandboxImage ? { image: options.sandboxImage } : {})
@@ -544,7 +562,7 @@ async function run(options: CliOptions): Promise<void> {
           throw new Error("--regen-lockfile requires a working Docker daemon.");
         }
         lockfile = {
-          executor: new DockerSandboxExecutor(),
+          executor: sandboxExecutor!,
           command: ["/bin/sh", "-c", options.regenLockfile],
           network: "bridge",
           timeoutMs: 300_000,
@@ -564,6 +582,7 @@ async function run(options: CliOptions): Promise<void> {
           includeCodeFindings: codePatchEnabled,
           audit,
           ...(options.maxAttempts ? { maxAttempts: options.maxAttempts } : {}),
+          ...(options.maxFindings ? { maxFindings: options.maxFindings } : {}),
           pipeline: {
             headCommitSha: null,
             ...(codePatchPolicy ? { policy: codePatchPolicy } : {}),

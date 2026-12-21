@@ -96,7 +96,7 @@ Delivered:
 
 - [x] PR-005 `createRemediationCheckRun` publishes a `forgeiq/remediation-validation` success check run on the fix head commit (advisory, linked to the PR); best-effort during publish
 - [x] PR-007 `forgeiq security-track` polls published fix PRs via `fetchPullRequestMergeState`; merged PRs stamp `publication.mergedAt` and move findings to `resolved` (poll-based; webhook-driven tracking remains an option)
-- [ ] GitHub App permission audit: fix publishing needs `contents: write` + `pull_requests: write`; check runs need `checks: write`
+- [x] GitHub App permission audit: manifest now requests `contents:write` + `pull_requests:write` + `checks:write` (fix publishing) and `vulnerability_alerts`/`code_scanning_alerts`/`secret_scanning_alerts` read (alert ingestion). Fixed a real bug: `dependabot_alerts` is not a valid GitHub App permission — the correct slug is `vulnerability_alerts`
 
 ## Phase 5 — Production readiness (P2)
 
@@ -104,7 +104,7 @@ Delivered:
 - [x] OPS-003 Retry/recovery/dead-letter — failed jobs retry on subsequent sweeps with grafted history (attempt counts accumulate); `maxAttempts` (default 3, `--max-attempts`, `FORGEIQ_REMEDIATION_MAX_ATTEMPTS`) dead-letters exhausted findings with a `sweep.dead-letter` audit event; terminal `escalated`/`rejected` states no longer retry; targeted `--finding` reruns bypass dead-letter
 - [ ] OPS-001 Security sync monitoring
 - [ ] OPS-004 Tenant/repository permission isolation
-- [ ] OPS-005 Cost and execution budgets
+- [x] OPS-005 Cost/execution budgets — `maxFindings` per sweep (deferred candidates reported), `DockerSandboxExecutor.maxExecutions` shared across lockfile+validation runs, `FORGEIQ_REMEDIATION_MAX_FINDINGS_PER_SWEEP`/`MAX_SANDBOX_RUNS` worker env, CLI `--max-findings`/`--max-sandbox-runs`; AI patch calls bounded by maxFindings (1 model call per code finding)
 - [ ] OPS-006 End-to-end GitHub App acceptance tests
 - [ ] OPS-007 Security and AI remediation benchmarks
 
@@ -148,6 +148,5 @@ Required adversarial scenarios: duplicate webhook delivery, revoked tokens, rate
 ## Known follow-ups
 
 - Webhook ingestion of `dependabot_alert` / `code_scanning_alert` / `secret_scanning_alert` events (sync is currently pull-based; push events can reuse the durable queue)
-- GitHub App permission audit: `security_events: read` required for alert APIs; branch-write/PR permissions only needed from Phase 4
 - Install-script/suspicious-behavior heuristics for malware detection (blocklist is name-based only)
 - SARIF findings from dropped `--sarif` inputs are not tracked as stale (local ingestions are opt-in per run)

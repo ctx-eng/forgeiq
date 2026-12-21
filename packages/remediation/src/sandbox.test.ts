@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { SecurityFinding } from "@forgeiq/security";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { InMemorySecurityFindingsStore, type SecurityFinding } from "@forgeiq/security";
 import { runRemediationPipeline, type RemediationExecutionCheck } from "./pipeline.js";
+import { runRemediationSweep } from "./sweep.js";
+import { InMemoryRemediationJobStore } from "./job-store.js";
 import { DockerSandboxExecutor, dockerAvailable, type SandboxExecutor, type SandboxExecutionResult } from "./sandbox.js";
 
 const NOW = new Date("2024-01-01T00:00:00.000Z");
@@ -170,6 +175,47 @@ test("lockfile regeneration is skipped when no lockfile is present", async () =>
   });
   assert.equal(result.outcome, "validated");
   assert.equal(executor.calls, 0);
+});
+
+test("sandbox executor enforces the execution budget", async () => {
+  const executor = new DockerSandboxExecutor({ maxExecutions: 1 });
+  // First call consumes the budget (fails later on the unsafe path, but the
+  // run is still counted).
+  await assert.rejects(
+    executor.execute({ files: { "../x": "1" }, command: ["true"], image: "alpine:3" }),
+    /unsafe sandbox path/
+  );
+  await assert.rejects(
+    executor.execute({ files: {}, command: ["true"], image: "alpine:3" }),
+    /budget exhausted/
+  );
+});
+
+test("sweep defers findings beyond maxFindings", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "forgeiq-budget-"));
+  try {
+    await writeFile(path.join(dir, "package.json"), JSON.stringify({ name: "demo", dependencies: { lodash: "4.17.20" } }));
+    const findingsStore = new InMemorySecurityFindingsStore();
+    for (const fp of ["fp-b1", "fp-b2"]) {
+      await findingsStore.upsert(makeFinding({
+        id: fp,
+        fingerprint: fp,
+        payload: { dependency: { package: { name: "lodash" } } }
+      }));
+    }
+    const sweep = await runRemediationSweep({
+      repository: "o/r",
+      checkoutDir: dir,
+      findingsStore,
+      jobStore: new InMemoryRemediationJobStore(),
+      maxFindings: 1
+    });
+    assert.equal(sweep.candidates, 1);
+    assert.equal(sweep.deferred, 1);
+    assert.equal(sweep.results.length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 const dockerReady = await dockerAvailable();

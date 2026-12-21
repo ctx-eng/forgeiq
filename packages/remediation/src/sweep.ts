@@ -83,6 +83,11 @@ export interface RemediationSweepOptions {
    * Findings whose job has already failed this many times are skipped.
    */
   maxAttempts?: number;
+  /**
+   * Maximum findings processed per sweep (OPS-005 cost bound). Candidates
+   * beyond the cap are deferred to the next sweep.
+   */
+  maxFindings?: number;
 }
 
 export interface RemediationSweepResult {
@@ -92,6 +97,8 @@ export interface RemediationSweepResult {
   skipped: number;
   /** Findings dead-lettered after exhausting maxAttempts (OPS-003). */
   deadLettered: number;
+  /** Candidates deferred because maxFindings was reached (OPS-005). */
+  deferred: number;
   results: RemediationPipelineResult[];
   report: RemediationBatchReport;
 }
@@ -120,6 +127,7 @@ export async function runRemediationSweep(
   if (candidates.length === 0) {
     return {
       candidates: 0,
+      deferred: 0,
       skipped: 0,
       deadLettered: 0,
       results: [],
@@ -127,14 +135,20 @@ export async function runRemediationSweep(
     };
   }
 
-  const files = await loadRemediationWorkspaceFiles(options.checkoutDir, candidates);
+  const maxFindings = options.maxFindings;
+  const bounded = maxFindings !== undefined && candidates.length > maxFindings
+    ? candidates.slice(0, maxFindings)
+    : candidates;
+  const deferred = candidates.length - bounded.length;
+
+  const files = await loadRemediationWorkspaceFiles(options.checkoutDir, bounded);
   const results: RemediationPipelineResult[] = [];
   let skipped = 0;
   let deadLettered = 0;
   const actor = options.actor ?? "forgeiq-remediate";
   const maxAttempts = options.maxAttempts ?? 3;
 
-  for (const finding of candidates) {
+  for (const finding of bounded) {
     const existing = await options.jobStore.findByFinding(finding.fingerprint);
     if (!options.findingFingerprint && existing && ["validated", "approved", "published", "escalated", "rejected"].includes(existing.state)) {
       skipped += 1;
@@ -202,7 +216,8 @@ export async function runRemediationSweep(
   }
 
   return {
-    candidates: candidates.length,
+    candidates: bounded.length,
+    deferred,
     skipped,
     deadLettered,
     results,

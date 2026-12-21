@@ -30,6 +30,10 @@ export interface WorkerRemediationConfig {
   sandboxImage?: string;
   regenLockfile?: string;
   maxAttempts: number;
+  /** Max findings processed per repository per sweep (OPS-005). */
+  maxFindingsPerSweep: number;
+  /** Max container executions per sweep across all repos (OPS-005). */
+  maxSandboxRuns: number;
 }
 
 /**
@@ -77,7 +81,9 @@ export function loadWorkerRemediationConfig(
     ...(validateCommand ? { validateCommand } : {}),
     ...(sandboxImage ? { sandboxImage } : {}),
     ...(regenLockfile ? { regenLockfile } : {}),
-    maxAttempts: environmentInteger(environment, "FORGEIQ_REMEDIATION_MAX_ATTEMPTS", 3, 1, 100)
+    maxAttempts: environmentInteger(environment, "FORGEIQ_REMEDIATION_MAX_ATTEMPTS", 3, 1, 100),
+    maxFindingsPerSweep: environmentInteger(environment, "FORGEIQ_REMEDIATION_MAX_FINDINGS_PER_SWEEP", 50, 1, 10_000),
+    maxSandboxRuns: environmentInteger(environment, "FORGEIQ_REMEDIATION_MAX_SANDBOX_RUNS", 100, 1, 10_000)
   };
 }
 
@@ -96,6 +102,7 @@ export interface WorkerRemediationSweepSummary {
   escalated: number;
   failed: number;
   deadLettered: number;
+  deferred: number;
   skippedRepositories: string[];
 }
 
@@ -123,16 +130,18 @@ export async function runWorkerRemediationSweep(
   if (needsSandbox && !(await dockerAvailable())) {
     throw new Error("Remediation sandbox commands require a working Docker daemon on the worker host.");
   }
+  // One executor per sweep enforces the sandbox run budget across repos.
+  const sandbox = new DockerSandboxExecutor({ maxExecutions: config.maxSandboxRuns });
   if (config.validateCommand) {
     execution = {
-      executor: new DockerSandboxExecutor(),
+      executor: sandbox,
       command: ["/bin/sh", "-c", config.validateCommand],
       ...(config.sandboxImage ? { image: config.sandboxImage } : {})
     };
   }
   if (config.regenLockfile) {
     lockfile = {
-      executor: new DockerSandboxExecutor(),
+      executor: sandbox,
       command: ["/bin/sh", "-c", config.regenLockfile],
       network: "bridge",
       timeoutMs: 300_000,
@@ -163,6 +172,7 @@ export async function runWorkerRemediationSweep(
     escalated: 0,
     failed: 0,
     deadLettered: 0,
+    deferred: 0,
     skippedRepositories: []
   };
 
@@ -177,9 +187,11 @@ export async function runWorkerRemediationSweep(
         pipeline,
         actor: `forgeiq-worker:${deps.workerId}`,
         audit,
-        maxAttempts: config.maxAttempts
+        maxAttempts: config.maxAttempts,
+        maxFindings: config.maxFindingsPerSweep
       });
       summary.candidates += sweep.candidates;
+      summary.deferred += sweep.deferred;
       summary.validated += sweep.report.summary.validated;
       summary.escalated += sweep.report.summary.escalated;
       summary.failed += sweep.report.summary.failed;
