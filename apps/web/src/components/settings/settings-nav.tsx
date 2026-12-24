@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Building2Icon, ListChecksIcon, PlugIcon, ShieldCheckIcon, SparklesIcon } from "lucide-react";
+import { Building2Icon, ListChecksIcon, PlugIcon, ShieldCheckIcon, SparklesIcon, UsersIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const ITEMS = [
   { href: "/app/settings/organization", label: "Organization", icon: Building2Icon },
+  { href: "/app/settings/members", label: "Team & members", icon: UsersIcon },
   { href: "/app/settings/github", label: "GitHub", icon: PlugIcon },
   { href: "/app/settings/ai", label: "AI providers", icon: SparklesIcon },
   { href: "/app/settings/policies/review", label: "Review policy", icon: ListChecksIcon },

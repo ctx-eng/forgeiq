@@ -26,6 +26,7 @@ import type {
   SecurityPolicySettings,
   Severity,
   SpecialistId,
+  TeamInvitation,
   TeamMember,
   RemediationJobRecord,
   RemediationState,
@@ -36,6 +37,7 @@ import {
   buildAiUsageOverview,
   demoNotifications,
   demoOrganizations,
+  demoTeamInvitations,
   demoTeamMembers,
   modelUsage,
 } from "./analytics";
@@ -748,6 +750,10 @@ export const demoForgeIQApi: ForgeIQApi = {
 
   async getTeamMembers(): Promise<TeamMember[]> {
     return demoTeamMembers;
+  },
+
+  async listTeamInvitations(): Promise<TeamInvitation[]> {
+    return demoTeamInvitations;
   },
 
   async getNotifications(): Promise<NotificationItem[]> {

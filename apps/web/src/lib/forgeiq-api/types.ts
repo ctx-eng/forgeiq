@@ -804,16 +804,29 @@ export interface GitHubIntegrationStatus {
   };
 }
 
+export type TeamRole = "Owner" | "Admin" | "Maintainer" | "Member" | "Auditor";
+export type InvitableRole = Exclude<TeamRole, "Owner">;
+
 export interface TeamMember {
   id: string;
   name: string;
   email: string;
   initials: string;
-  role: "Owner" | "Admin" | "Maintainer" | "Member" | "Auditor";
+  role: TeamRole;
   twoFactor: boolean;
   lastActiveAt: string;
   joinedAt: string;
   repositories: string;
+}
+
+export interface TeamInvitation {
+  id: string;
+  email: string;
+  role: InvitableRole;
+  invitedBy: string;
+  invitedAt: string;
+  expiresAt: string;
+  repositoryAccess: string;
 }
 
 export interface NotificationItem {

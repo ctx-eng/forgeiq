@@ -20,6 +20,7 @@ import type {
   SecurityFindingRecord,
   SecurityOverview,
   SecurityPolicySettings,
+  TeamInvitation,
   TeamMember,
   RemediationJobRecord,
 } from "./types";
@@ -61,6 +62,7 @@ export interface ForgeIQApi {
   getSecurityPolicy(): Promise<SecurityPolicySettings>;
   getGitHubIntegration(): Promise<GitHubIntegrationStatus>;
   getTeamMembers(): Promise<TeamMember[]>;
+  listTeamInvitations(): Promise<TeamInvitation[]>;
   getNotifications(): Promise<NotificationItem[]>;
   getOnboardingOptions(): Promise<OnboardingOptions>;
   getSearchIndex(): Promise<SearchItem[]>;
