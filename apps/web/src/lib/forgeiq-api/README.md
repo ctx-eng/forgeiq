@@ -64,6 +64,8 @@ provided by the ForgeIQ services:
 - `GET/PUT /api/orgs/:org/settings/policies/review` → review policy document + current policy evaluation.
 - `GET/PUT /api/orgs/:org/settings/policies/security` → security policy (approval, stale patch, malware, disclosure).
 - `GET/PUT /api/orgs/:org` and `GET /api/orgs/:org/members` → organization settings and members.
+- `GET/POST /api/orgs/:org/invitations`, `DELETE /api/orgs/:org/invitations/:id` → pending invitations (email, role, inviter, expiry) and revocation.
+- `PATCH /api/orgs/:org/members/:id`, `DELETE /api/orgs/:org/members/:id` → role changes and removals. Both must be audited, must refuse to remove or demote the last owner, and must revoke repository access immediately.
 - `GET /api/orgs/:org/audit` → remediation audit log + review/security audit events (`remediation_audit` table and worker logs).
 
 ## Safety rules mirrored by the UI

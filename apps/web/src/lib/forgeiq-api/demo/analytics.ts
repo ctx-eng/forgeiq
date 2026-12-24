@@ -8,9 +8,10 @@ import type {
   Organization,
   ProviderUsageSummary,
   SpecialistId,
+  TeamInvitation,
   TeamMember,
 } from "../types";
-import { daysAgo, hoursAgo, isoOnDay, lastDays, minutesAgo, stableHex } from "./utils";
+import { daysAgo, daysAhead, hoursAgo, hoursAhead, isoOnDay, lastDays, minutesAgo, stableHex } from "./utils";
 
 export const demoOrganizations: Organization[] = [
   {
@@ -133,6 +134,36 @@ export const demoTeamMembers: TeamMember[] = [
     lastActiveAt: daysAgo(4),
     joinedAt: daysAgo(60),
     repositories: "design-tokens",
+  },
+];
+
+export const demoTeamInvitations: TeamInvitation[] = [
+  {
+    id: "inv-1",
+    email: "taylor.ng@khulnasoft.dev",
+    role: "Maintainer",
+    invitedBy: "Arjun Patel",
+    invitedAt: daysAgo(1),
+    expiresAt: daysAhead(6),
+    repositoryAccess: "gateway-edge, alert-ingest",
+  },
+  {
+    id: "inv-2",
+    email: "jordan.lee@khulnasoft.dev",
+    role: "Member",
+    invitedBy: "Maya Chen",
+    invitedAt: daysAgo(4),
+    expiresAt: daysAhead(3),
+    repositoryAccess: "forgeiq",
+  },
+  {
+    id: "inv-3",
+    email: "contractor@northwind-labs.io",
+    role: "Auditor",
+    invitedBy: "Arjun Patel",
+    invitedAt: daysAgo(6),
+    expiresAt: hoursAhead(14),
+    repositoryAccess: "Read-only · all repositories",
   },
 ];
 

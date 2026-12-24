@@ -19,6 +19,14 @@ export function daysAgo(days: number): string {
   return new Date(DEMO_NOW.getTime() - days * DAY).toISOString();
 }
 
+export function hoursAhead(hours: number): string {
+  return new Date(DEMO_NOW.getTime() + hours * HOUR).toISOString();
+}
+
+export function daysAhead(days: number): string {
+  return new Date(DEMO_NOW.getTime() + days * DAY).toISOString();
+}
+
 export function addMs(iso: string, ms: number): string {
   return new Date(new Date(iso).getTime() + ms).toISOString();
 }

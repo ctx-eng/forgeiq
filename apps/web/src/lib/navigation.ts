@@ -90,6 +90,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Review Policies", href: "/app/settings/policies/review", icon: "review-policy" },
       { label: "Security Policies", href: "/app/settings/policies/security", icon: "security-policy" },
       { label: "Organization Settings", href: "/app/settings/organization", icon: "organization" },
+      { label: "Team & Members", href: "/app/settings/members", icon: "members" },
     ],
   },
 ];
@@ -125,6 +126,7 @@ const ROUTE_LABELS: { pattern: RegExp; meta: RouteMeta }[] = [
   { pattern: /^\/app\/settings\/policies\/review\/boundaries$/, meta: { label: "Review Policies · Boundaries", section: "Settings" } },
   { pattern: /^\/app\/settings\/policies\/security$/, meta: { label: "Security Policies", section: "Settings" } },
   { pattern: /^\/app\/settings\/organization$/, meta: { label: "Organization Settings", section: "Settings" } },
+  { pattern: /^\/app\/settings\/members$/, meta: { label: "Team & Members", section: "Settings" } },
 ];
 
 export function getRouteMeta(pathname: string): { section: string; label: string; isDetail: boolean } {
