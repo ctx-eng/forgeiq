@@ -63,6 +63,38 @@ export function renderSecuritySyncMarkdown(report: SecuritySyncReport): string {
     );
   }
 
+  if (report.trend) {
+    const t = report.trend;
+    lines.push(
+      "",
+      "## Trend (vs previous sync)",
+      "",
+      `- Previous sync: ${t.previousSyncAt ?? "none"}`,
+      `- New findings: ${t.newFindings}`,
+      `- Resolved: ${t.resolvedFindings}`,
+      `- Reopened: ${t.reopenedFindings}`,
+      `- Severity changes: ${t.severityChanges}`,
+      "",
+      "### Severity delta",
+      "",
+      ...SEVERITY_ORDER.filter((severity) => t.bySeverityDelta[severity] !== 0)
+        .map((severity) => {
+          const delta = t.bySeverityDelta[severity];
+          const sign = delta > 0 ? "+" : delta < 0 ? "" : "";
+          return `- ${severity}: ${sign}${delta}`;
+        })
+    );
+    const statusDeltas = Object.entries(t.byStatusDelta).filter(([, delta]) => delta !== 0);
+    if (statusDeltas.length > 0) {
+      lines.push("", "### Status delta", "");
+      for (const [status, delta] of statusDeltas) {
+        const sign = delta > 0 ? "+" : delta < 0 ? "" : "";
+        lines.push(`- ${status}: ${sign}${delta}`);
+      }
+    }
+    lines.push("");
+  }
+
   const actionable = report.findings.filter(
     (finding) => finding.status === "open" || finding.status === "triaged"
   );

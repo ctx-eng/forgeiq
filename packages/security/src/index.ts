@@ -10,6 +10,7 @@ export type {
   SecurityGateResult,
   SecurityProviderSyncResult,
   SecuritySyncReport,
+  SecuritySyncTrend,
   StaleSecurityFinding
 } from "./types.js";
 
@@ -45,6 +46,13 @@ export { parseSarifFindings, readSarifDocument } from "./sarif.js";
 export { eslintJsonAdapter, ingestScannerReportFiles } from "./scanners.js";
 export type { QualityScannerAdapter } from "./scanners.js";
 
+export {
+  ruffJsonAdapter,
+  clippyJsonAdapter,
+  goVetJsonAdapter,
+  semgrepJsonAdapter
+} from "./scanners.js";
+
 export { buildCycloneDxSbom } from "./sbom.js";
 export type { CycloneDxSbom } from "./sbom.js";
 
@@ -58,12 +66,15 @@ export {
 
 export {
   BlocklistMalwareProvider,
+  OsvMalwareProvider,
+  NpmAdvisoryMalwareProvider,
   collectNpmDependencyInventory
 } from "./malware.js";
 export type {
   DependencyInventoryEntry,
   MalwareBlocklistEntry,
   MalwareIntelligenceProvider,
+  MalwareFeedFetch,
   PackageManifestScan
 } from "./malware.js";
 

@@ -91,6 +91,24 @@ export interface SecurityFindingsSummary {
   byProvider: Record<string, number>;
 }
 
+/** Trend metrics comparing the current sync against the previous sync for the same repository. */
+export interface SecuritySyncTrend {
+  /** ISO timestamp of the previous sync, if any. */
+  previousSyncAt: string | null;
+  /** Findings whose fingerprint was not seen in the previous sync. */
+  newFindings: number;
+  /** Findings that transitioned from open/triaged to resolved/dismissed. */
+  resolvedFindings: number;
+  /** Findings that transitioned from resolved/dismissed back to open/triaged. */
+  reopenedFindings: number;
+  /** Findings whose severity changed between syncs. */
+  severityChanges: number;
+  /** Change in severity counts: previous count minus current count (negative = increase). */
+  bySeverityDelta: Record<ReviewSeverity, number>;
+  /** Change in status counts: previous count minus current count (negative = increase). */
+  byStatusDelta: Record<SecurityFindingStatus, number>;
+}
+
 export interface SecurityGateResult {
   /** Minimum severity treated as a gate violation. */
   minSeverity: ReviewSeverity;
@@ -113,4 +131,6 @@ export interface SecuritySyncReport {
   summary: SecurityFindingsSummary;
   /** Present when a severity policy gate was configured. */
   gate?: SecurityGateResult;
+  /** Present when trend data could be computed against a previous sync. */
+  trend?: SecuritySyncTrend;
 }
