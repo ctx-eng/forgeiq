@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — Phase 2: Web backend integration layer (P0)
+
+### Added
+
+- Server-only ForgeIQ application service layer in `apps/web/src/lib/forgeiq/` built on the existing PostgreSQL stores: `@forgeiq/security` (`PostgresSecurityFindingsStore`), `@forgeiq/remediation` (`PostgresRemediationJobStore`, `transition`, `publishRemediationJob`, `PostgresRemediationAuditLog`), `@forgeiq/github` (`PostgresGitHubReviewQueue.getOperationalSnapshot`, `requeueDeadLetter`), and `@forgeiq/contracts` (`ReviewSeverity`).
+- BFF route handlers under `/api/forgeiq/*` with typed response envelopes, Zod-validated query/body input, pagination, request ids, structured logs, same-origin enforcement for mutations, and consistent error codes (`FORBIDDEN`, `INVALID_REQUEST`, `DATABASE_NOT_CONFIGURED`, `STALE_PATCH`, …).
+- Server-authoritative role/permission boundary (`owner`, `admin`, `developer`, `security-reviewer`, `read-only`). Local development uses an explicit local identity whose role defaults to `read-only`; production has no identity-provider adapter yet and fails closed with `AUTH_NOT_CONFIGURED`.
+- `forgeiq_platform_audit` table as the smallest compatible audit abstraction for web-originated privileged operations, with secret redaction before insert.
+- Operations Center at `/app/operations`: live queue backlog/active/completed/retried/dead-letter/expired-lease/failure metrics, worker heartbeat health reported as **UNKNOWN** when no heartbeat exists, filterable/paginated queue table, job detail drawer, and explicitly confirmed dead-letter replay.
+- Remediation approve/reject and fix PR publish service paths enforcing the state machine, validation gates, base-commit freshness (stale patches rejected), duplicate-PR prevention, and a server-only GitHub token.
+- 24 Vitest unit tests covering the permission matrix, fail-closed production auth, error envelope, cross-origin rejection, pagination validation, JSON body validation, queue row mapping, and audit redaction.
+
+### Notes
+
+- No PostgreSQL instance is configured in the preview environment, so live screens honestly render an **Unavailable** state instead of fabricated values.
+- Pull-request review results, AI usage telemetry, and production identity remain unimplemented in the engine; the dashboard API reports those metrics as `unavailable`.
+
 ## 0.2.4 — PostgreSQL Acceptance & Multi-worker Reliability (CI-verified implementation)
 
 ### Added

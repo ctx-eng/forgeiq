@@ -11,6 +11,7 @@ export type NavIconName =
   | "fix-queue"
   | "history"
   | "fix-prs"
+  | "operations"
   | "metrics"
   | "ai-usage"
   | "audit"
@@ -73,6 +74,11 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
+    id: "operations",
+    label: "Operations",
+    items: [{ label: "Operations Center", href: "/app/operations", icon: "operations" }],
+  },
+  {
     id: "analytics",
     label: "Analytics",
     items: [
@@ -117,6 +123,7 @@ const ROUTE_LABELS: { pattern: RegExp; meta: RouteMeta }[] = [
   { pattern: /^\/app\/remediation\/pull-requests$/, meta: { label: "Fix Pull Requests", section: "Remediation" } },
   { pattern: /^\/app\/remediation\/[^/]+$/, meta: { label: "Remediation job", section: "Remediation" } },
   { pattern: /^\/app\/analytics\/metrics$/, meta: { label: "Engineering Metrics", section: "Analytics" } },
+  { pattern: /^\/app\/operations$/, meta: { label: "Operations Center", section: "Operations" } },
   { pattern: /^\/app\/analytics\/ai-usage$/, meta: { label: "AI Usage", section: "Analytics" } },
   { pattern: /^\/app\/analytics\/audit$/, meta: { label: "Activity & Audit Logs", section: "Analytics" } },
   { pattern: /^\/app\/settings$/, meta: { label: "Settings", section: "Settings" } },

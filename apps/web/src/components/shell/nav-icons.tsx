@@ -1,4 +1,5 @@
 import {
+  Activity,
   BookMarked,
   Building2,
   ChartBar,
@@ -50,6 +51,8 @@ export function NavIcon({ name, className }: { name: NavIconName; className?: st
       return <History className={className} aria-hidden />;
     case "fix-prs":
       return <GitPullRequestArrow className={className} aria-hidden />;
+    case "operations":
+      return <Activity className={className} aria-hidden />;
     case "metrics":
       return <ChartBar className={className} aria-hidden />;
     case "ai-usage":

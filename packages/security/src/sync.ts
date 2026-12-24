@@ -24,6 +24,7 @@ import type {
   SecurityGateResult,
   SecurityProviderSyncResult,
   SecuritySyncReport,
+  SecuritySyncTrend,
   StaleSecurityFinding
 } from "./types.js";
 
