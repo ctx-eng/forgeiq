@@ -140,3 +140,235 @@ export async function ingestScannerReportFiles(
   }
   return findings;
 }
+
+// ---------------------------------------------------------------------------
+// Ruff JSON adapter (`ruff check --output-format json`)
+// ---------------------------------------------------------------------------
+
+function mapRuffSeverity(value: unknown): ReviewSeverity {
+  // Ruff: "ERROR" → high, "WARNING" → medium.
+  return value === "ERROR" ? "high" : value === "WARNING" ? "medium" : "low";
+}
+
+/** Parses `ruff check --output-format json` output into code-quality findings. */
+export const ruffJsonAdapter: QualityScannerAdapter = {
+  name: "ruff",
+  parse(output: string, context: { repository: string; now?: Date }): SecurityFinding[] {
+    const now = context.now ?? new Date();
+    let documents: unknown;
+    try {
+      documents = JSON.parse(output);
+    } catch {
+      throw new Error("Ruff adapter requires valid JSON output (run with --output-format json).");
+    }
+    if (!Array.isArray(documents)) {
+      throw new Error("Ruff JSON output must be an array of violation objects.");
+    }
+    const findings: SecurityFinding[] = [];
+    for (const violation of documents) {
+      if (!isRecord(violation)) continue;
+      const filePath =
+        typeof violation.filename === "string" ? violation.filename : typeof violation.path === "string" ? violation.path : null;
+      if (!filePath) continue;
+      const ruleId =
+        typeof violation.rule === "string" && violation.rule.length > 0
+          ? violation.rule
+          : typeof violation.code === "string" && violation.code.length > 0
+            ? violation.code
+            : "ruff/unknown";
+      const location = violation.location;
+      const endLocation = violation.end_location;
+      const startLine = isRecord(location) && typeof location.row === "number" ? location.row : undefined;
+      const endLine = isRecord(endLocation) && typeof endLocation.row === "number" ? endLocation.row : undefined;
+      const message = typeof violation.message === "string" ? violation.message : "Ruff finding";
+      findings.push(makeFinding({
+        repository: context.repository,
+        provider: this.name,
+        ruleId,
+        filePath,
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(endLine !== undefined ? { endLine } : {}),
+        severity: mapRuffSeverity(violation.severity),
+        title: `Ruff: ${ruleId}`,
+        message,
+        now
+      }));
+    }
+    return findings;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Clippy JSON adapter (`cargo clippy --message-format json`)
+// ---------------------------------------------------------------------------
+
+function mapClippyLevel(value: unknown): ReviewSeverity {
+  // Clippy: "error" → high, "warning" → medium, "note" → low.
+  return value === "error" ? "high" : value === "warning" ? "medium" : value === "note" ? "low" : "low";
+}
+
+/** Parses `cargo clippy --message-format json` output into code-quality findings. */
+export const clippyJsonAdapter: QualityScannerAdapter = {
+  name: "clippy",
+  parse(output: string, context: { repository: string; now?: Date }): SecurityFinding[] {
+    const now = context.now ?? new Date();
+    let messages: unknown;
+    try {
+      messages = JSON.parse(output);
+    } catch {
+      throw new Error("Clippy adapter requires valid JSON output (run with --message-format json).");
+    }
+    if (!Array.isArray(messages)) {
+      throw new Error("Clippy JSON output must be an array of compiler messages.");
+    }
+    const findings: SecurityFinding[] = [];
+    for (const item of messages) {
+      if (!isRecord(item)) continue;
+      const message = item["message"];
+      if (!isRecord(message)) continue;
+      const level = message["level"];
+      const ruleId =
+        isRecord(message["code"]) && typeof message["code"]["code"] === "string" && message["code"]["code"].length > 0
+          ? message["code"]["code"]
+          : "clippy/unknown";
+      const spans = message["spans"];
+      let filePath: string | null = null;
+      let startLine: number | undefined;
+      let endLine: number | undefined;
+      if (Array.isArray(spans) && spans.length > 0) {
+        const first = spans[0];
+        if (isRecord(first)) {
+          filePath = typeof first["file_name"] === "string" ? first["file_name"] : null;
+          startLine = typeof first["line_start"] === "number" ? first["line_start"] : undefined;
+          endLine = typeof first["line_end"] === "number" ? first["line_end"] : undefined;
+        }
+      }
+      if (!filePath) continue;
+      const text = typeof message["message"] === "string" ? message["message"] : "Clippy finding";
+      findings.push(makeFinding({
+        repository: context.repository,
+        provider: this.name,
+        ruleId,
+        filePath,
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(endLine !== undefined ? { endLine } : {}),
+        severity: mapClippyLevel(level),
+        title: `Clippy: ${ruleId}`,
+        message: text,
+        now
+      }));
+    }
+    return findings;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// go vet JSON adapter (`go vet -json`)
+// ---------------------------------------------------------------------------
+
+/** Parses `go vet -json` output into code-quality findings. */
+export const goVetJsonAdapter: QualityScannerAdapter = {
+  name: "go vet",
+  parse(output: string, context: { repository: string; now?: Date }): SecurityFinding[] {
+    const now = context.now ?? new Date();
+    let reports: unknown;
+    try {
+      reports = JSON.parse(output);
+    } catch {
+      throw new Error("go vet adapter requires valid JSON output (run with -json).");
+    }
+    if (!Array.isArray(reports)) {
+      throw new Error("go vet JSON output must be an array of diagnostic reports.");
+    }
+    const findings: SecurityFinding[] = [];
+    for (const report of reports) {
+      if (!isRecord(report)) continue;
+      const filePath = typeof report.File === "string" ? report.File : null;
+      if (!filePath) continue;
+      const ruleId =
+        typeof report.Code === "string" && report.Code.length > 0
+          ? report.Code
+          : typeof report.ErrorCategory === "string" && report.ErrorCategory.length > 0
+            ? report.ErrorCategory
+            : "govet/unknown";
+      const pos = typeof report.Pos === "string" ? report.Pos : "";
+      // Pos format: "file:line:col" — line/col are already on the report too.
+      const startLine = typeof report.Line === "number" ? report.Line : undefined;
+      const endLine = typeof report.EndLine === "number" ? report.EndLine : undefined;
+      const message = typeof report.Message === "string" ? report.Message : "go vet finding";
+      findings.push(makeFinding({
+        repository: context.repository,
+        provider: this.name,
+        ruleId,
+        filePath,
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(endLine !== undefined ? { endLine } : {}),
+        severity: "medium",
+        title: `go vet: ${ruleId}`,
+        message,
+        now,
+        references: pos ? [pos] : []
+      }));
+    }
+    return findings;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Semgrep JSON adapter (`semgrep --json`)
+// ---------------------------------------------------------------------------
+
+function mapSemgrepSeverity(value: unknown): ReviewSeverity {
+  // Semgrep: "ERROR" → high, "WARNING" → medium, "INFO" → low.
+  return value === "ERROR" ? "high" : value === "WARNING" ? "medium" : value === "INFO" ? "low" : "low";
+}
+
+/** Parses `semgrep --json` output into code-quality findings. */
+export const semgrepJsonAdapter: QualityScannerAdapter = {
+  name: "semgrep",
+  parse(output: string, context: { repository: string; now?: Date }): SecurityFinding[] {
+    const now = context.now ?? new Date();
+    let document: unknown;
+    try {
+      document = JSON.parse(output);
+    } catch {
+      throw new Error("Semgrep adapter requires valid JSON output (run with --json).");
+    }
+    if (!isRecord(document)) {
+      throw new Error("Semgrep JSON output must be an object with a results array.");
+    }
+    const results = document["results"];
+    if (!Array.isArray(results)) {
+      throw new Error("Semgrep JSON output must contain a results array.");
+    }
+    const findings: SecurityFinding[] = [];
+    for (const result of results) {
+      if (!isRecord(result)) continue;
+      const ruleId =
+        typeof result.check_id === "string" && result.check_id.length > 0
+          ? result.check_id
+          : "semgrep/unknown";
+      const filePath = typeof result.path === "string" ? result.path : null;
+      if (!filePath) continue;
+      const start = isRecord(result.start) ? result.start : {};
+      const end = isRecord(result.end) ? result.end : {};
+      const startLine = typeof start.line === "number" ? start.line : undefined;
+      const endLine = typeof end.line === "number" ? end.line : undefined;
+      const extra = isRecord(result.extra) ? result.extra : {};
+      const message = typeof extra.message === "string" ? extra.message : "Semgrep finding";
+      findings.push(makeFinding({
+        repository: context.repository,
+        provider: this.name,
+        ruleId,
+        filePath,
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(endLine !== undefined ? { endLine } : {}),
+        severity: mapSemgrepSeverity(extra.severity),
+        title: `Semgrep: ${ruleId}`,
+        message,
+        now
+      }));
+    }
+    return findings;
+  }
+};

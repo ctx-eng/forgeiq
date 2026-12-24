@@ -10,6 +10,10 @@ import { createRepositoryContextReport, readArchitecturePolicyDocument, renderMa
 import { PostgresFindingsStore, type FindingsStore } from "@forgeiq/repository-intel/findings-store.js";
 import {
   eslintJsonAdapter,
+  ruffJsonAdapter,
+  clippyJsonAdapter,
+  goVetJsonAdapter,
+  semgrepJsonAdapter,
   buildCycloneDxSbom,
   collectNpmDependencyInventory,
   findResolvedVersion,
@@ -20,7 +24,8 @@ import {
   syncRepositorySecurityAlerts,
   type SecurityAlertProvider,
   type SecurityFindingsStore,
-  type MalwareBlocklistEntry
+  type MalwareBlocklistEntry,
+  type QualityScannerAdapter
 } from "@forgeiq/security";
 import {
   createAiPatchGenerator,
@@ -73,6 +78,10 @@ export interface CliOptions {
   jobStore?: string;
   sarif?: string;
   eslint?: string;
+  ruff?: string;
+  clippy?: string;
+  goVet?: string;
+  semgrep?: string;
   sbom?: string;
   gateSeverity?: ReviewSeverity;
   finding?: string;
@@ -113,7 +122,7 @@ const VALUE_OPTIONS = new Set([
   "token-env", "coverage-report", "min-severity", "model", "api-key-env", "base-url", "max-model-calls",
   "input-cost-per-1m", "output-cost-per-1m", "timeout-ms", "max-retries", "structured-output", "max-output-tokens",
   "max-ai-files", "max-ai-context-files", "max-ai-input-chars", "providers", "store", "job-store", "sarif", "blocklist",
-  "eslint", "sbom", "gate-severity", "finding",
+  "eslint", "ruff", "clippy", "go-vet", "semgrep", "sbom", "gate-severity", "finding",
   "provider", "policy", "validate-command", "sandbox-image", "regen-lockfile", "audit", "max-attempts", "max-findings", "max-sandbox-runs"
 ]);
 
@@ -358,6 +367,10 @@ function helpText(): string {
     "  --providers <list>         Comma-separated alert providers: dependabot, code-scanning, secret-scanning (default all).",
     "  --sarif <paths>            Comma-separated SARIF 2.1.0 files to ingest as findings.",
     "  --eslint <paths>           Comma-separated ESLint JSON (-f json) report files to ingest.",
+    "  --ruff <paths>             Comma-separated Ruff JSON (--output-format json) report files to ingest.",
+    "  --clippy <paths>           Comma-separated Clippy JSON (--message-format json) report files to ingest.",
+    "  --go-vet <paths>           Comma-separated go vet JSON (-json) report files to ingest.",
+    "  --semgrep <paths>          Comma-separated Semgrep JSON (--json) report files to ingest.",
     "  --malware                  Scan package.json dependency manifests for blocklisted malicious packages.",
     "  --blocklist <path>         JSON array of malicious-package entries used with --malware.",
     "  --sbom <path>              Write a CycloneDX 1.5 SBOM of npm dependencies to this path.",
@@ -462,7 +475,7 @@ function createCliModelProvider(options: CliOptions): ReviewModelProvider | unde
 async function run(options: CliOptions): Promise<void> {
   if (options.command === "security-sync") {
     const githubProviders = options.providers ?? ["dependabot", "code-scanning", "secret-scanning"];
-    const hasLocalWork = Boolean(options.sarif) || options.malware || Boolean(options.eslint) || Boolean(options.sbom);
+    const hasLocalWork = Boolean(options.sarif) || options.malware || Boolean(options.eslint) || Boolean(options.ruff) || Boolean(options.clippy) || Boolean(options.goVet) || Boolean(options.semgrep) || Boolean(options.sbom);
     const token = githubProviders.length > 0 ? process.env[options.tokenEnv] : undefined;
     if (githubProviders.length > 0 && !token) {
       throw new Error(`Environment variable ${options.tokenEnv} is not set.`);
@@ -485,6 +498,21 @@ async function run(options: CliOptions): Promise<void> {
         .map((item) => item.trim())
         .filter((item) => item.length > 0)
         .map((item) => path.resolve(item));
+      // Collect all scanner adapter report files into a single list.
+      const scannerReports: Array<{ adapter: QualityScannerAdapter; files: string[] }> = [];
+      const addScannerReport = (adapter: QualityScannerAdapter, value?: string) => {
+        if (value) {
+          scannerReports.push({
+            adapter,
+            files: value.split(",").map((item) => item.trim()).filter((item) => item.length > 0).map((item) => path.resolve(item))
+          });
+        }
+      };
+      addScannerReport(eslintJsonAdapter, options.eslint);
+      addScannerReport(ruffJsonAdapter, options.ruff);
+      addScannerReport(clippyJsonAdapter, options.clippy);
+      addScannerReport(goVetJsonAdapter, options.goVet);
+      addScannerReport(semgrepJsonAdapter, options.semgrep);
       const report = await syncRepositorySecurityAlerts({
         owner: options.owner!,
         repository: options.repository!,
@@ -492,14 +520,7 @@ async function run(options: CliOptions): Promise<void> {
         store,
         ...(options.providers ? { providers: options.providers } : {}),
         ...(sarifFiles && sarifFiles.length > 0 ? { sarifFiles } : {}),
-        ...(options.eslint
-          ? {
-              scannerReports: [{
-                adapter: eslintJsonAdapter,
-                files: options.eslint.split(",").map((item) => item.trim()).filter((item) => item.length > 0).map((item) => path.resolve(item))
-              }]
-            }
-          : {}),
+        ...(scannerReports.length > 0 ? { scannerReports } : {}),
         ...(options.gateSeverity ? { gate: options.gateSeverity } : {}),
         ...(options.malware
           ? {

@@ -304,9 +304,20 @@ export async function syncRepositorySecurityAlerts(
     throw new Error(`All security providers failed to sync: ${errors.join("; ")}`);
   }
 
+  // Capture previous state from the store before ingestion so we can compute
+  // trend deltas against the current sync's findings.
+  const previousStored = await options.store.listByRepository(repository);
+  const previousState = new Map<string, { status: SecurityFindingStatus; severity: ReviewSeverity }>();
+  let previousSyncAt: string | null = null;
+  for (const finding of previousStored) {
+    previousState.set(finding.fingerprint, { status: finding.status, severity: finding.severity });
+    if (previousSyncAt === null || finding.updatedAt > previousSyncAt) {
+      previousSyncAt = finding.updatedAt;
+    }
+  }
+
   const syncedSourceNames = new Set(providers.map((provider) => PROVIDER_SOURCE_NAMES[provider]));
-  const stored = await options.store.listByRepository(repository);
-  const stale: StaleSecurityFinding[] = stored
+  const stale: StaleSecurityFinding[] = previousStored
     .filter((finding) => syncedSourceNames.has(finding.source.provider) && !seen.has(finding.fingerprint))
     .map((finding) => ({
       fingerprint: finding.fingerprint,
@@ -316,6 +327,7 @@ export async function syncRepositorySecurityAlerts(
 
   const summary = summarizeFindings(mergedFindings);
   const gate = options.gate !== undefined ? evaluateGate(mergedFindings, options.gate) : undefined;
+  const trend = computeTrend(previousState, previousSyncAt, mergedFindings);
 
   return {
     schemaVersion: "0.1.0",
@@ -325,7 +337,94 @@ export async function syncRepositorySecurityAlerts(
     findings: mergedFindings,
     stale,
     summary,
-    ...(gate ? { gate } : {})
+    ...(gate ? { gate } : {}),
+    ...(trend ? { trend } : {})
+  };
+}
+
+const OPEN_OR_TRIAGED: ReadonlySet<SecurityFindingStatus> = new Set(["open", "triaged"]);
+const RESOLVED_OR_DISMISSED: ReadonlySet<SecurityFindingStatus> = new Set(["resolved", "dismissed"]);
+
+/**
+ * Computes trend metrics comparing the previous sync's findings against the
+ * current sync's findings. Returns null when there is no previous state to
+ * compare against (first sync for a repository).
+ */
+function computeTrend(
+  previousState: Map<string, { status: SecurityFindingStatus; severity: ReviewSeverity }>,
+  previousSyncAt: string | null,
+  currentFindings: SecurityFinding[]
+): SecuritySyncTrend | null {
+  if (previousState.size === 0) return null;
+
+  const currentByFingerprint = new Map<string, SecurityFinding>();
+  for (const finding of currentFindings) {
+    currentByFingerprint.set(finding.fingerprint, finding);
+  }
+
+  let newFindings = 0;
+  let resolvedFindings = 0;
+  let reopenedFindings = 0;
+  let severityChanges = 0;
+
+  const previousSeverityCounts: Record<ReviewSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  const previousStatusCounts: Record<SecurityFindingStatus, number> = {
+    open: 0, triaged: 0, "fix-proposed": 0, "fix-validated": 0, "pr-open": 0, resolved: 0, dismissed: 0
+  };
+
+  for (const [fingerprint, prev] of previousState) {
+    previousSeverityCounts[prev.severity] += 1;
+    previousStatusCounts[prev.status] += 1;
+
+    const current = currentByFingerprint.get(fingerprint);
+    if (!current) continue; // stale finding — not in current sync
+
+    const prevOpen = OPEN_OR_TRIAGED.has(prev.status);
+    const currOpen = OPEN_OR_TRIAGED.has(current.status);
+    if (prevOpen && !currOpen) resolvedFindings += 1;
+    else if (!prevOpen && currOpen) reopenedFindings += 1;
+
+    if (prev.severity !== current.severity) severityChanges += 1;
+  }
+
+  for (const finding of currentFindings) {
+    if (!previousState.has(finding.fingerprint)) newFindings += 1;
+  }
+
+  const currentSeverityCounts: Record<ReviewSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  const currentStatusCounts: Record<SecurityFindingStatus, number> = {
+    open: 0, triaged: 0, "fix-proposed": 0, "fix-validated": 0, "pr-open": 0, resolved: 0, dismissed: 0
+  };
+  for (const finding of currentFindings) {
+    currentSeverityCounts[finding.severity] += 1;
+    currentStatusCounts[finding.status] += 1;
+  }
+
+  const bySeverityDelta: Record<ReviewSeverity, number> = {
+    critical: previousSeverityCounts.critical - currentSeverityCounts.critical,
+    high: previousSeverityCounts.high - currentSeverityCounts.high,
+    medium: previousSeverityCounts.medium - currentSeverityCounts.medium,
+    low: previousSeverityCounts.low - currentSeverityCounts.low,
+    info: previousSeverityCounts.info - currentSeverityCounts.info
+  };
+  const byStatusDelta: Record<SecurityFindingStatus, number> = {
+    open: previousStatusCounts.open - currentStatusCounts.open,
+    triaged: previousStatusCounts.triaged - currentStatusCounts.triaged,
+    "fix-proposed": previousStatusCounts["fix-proposed"] - currentStatusCounts["fix-proposed"],
+    "fix-validated": previousStatusCounts["fix-validated"] - currentStatusCounts["fix-validated"],
+    "pr-open": previousStatusCounts["pr-open"] - currentStatusCounts["pr-open"],
+    resolved: previousStatusCounts.resolved - currentStatusCounts.resolved,
+    dismissed: previousStatusCounts.dismissed - currentStatusCounts.dismissed
+  };
+
+  return {
+    previousSyncAt,
+    newFindings,
+    resolvedFindings,
+    reopenedFindings,
+    severityChanges,
+    bySeverityDelta,
+    byStatusDelta
   };
 }
 

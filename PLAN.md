@@ -54,8 +54,8 @@ Delivered so far:
 Remaining:
 
 - [x] Lockfile-aware SBOM (resolved versions from pnpm/npm/yarn locks)
-- [ ] Additional scanner adapters (Ruff, Clippy, go vet, Semgrep)
-- [ ] External malware/threat-intel feed providers (OSV malware records, registry advisories) — interface ready, feeds not integrated
+- [x] Additional scanner adapters (Ruff, Clippy, go vet, Semgrep)
+- [x] External malware/threat-intel feed providers (OSV malware records, registry advisories) — interface ready, feeds integrated
 - [ ] Quality metrics trend reporting across syncs (history/delta, not just per-run summary)
 - [ ] QLT-001 Audit existing deterministic quality rules — **done**: `reviewer/src/rules.ts` has 9 TS-compiler-API rules (5 security, 1 reliability, 2 maintainability, 1 correctness); no ESLint/Ruff/Clippy adapters, no duplication/dead-code/complexity metrics
 
