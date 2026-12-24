@@ -40,9 +40,21 @@ function scopeFor(dependencyType: string): "required" | "optional" | "dev" {
 }
 
 /**
+ * The version to emit for a component: the resolved lockfile version when
+ * available, falling back to the declared range from the manifest.
+ */
+function componentVersion(dep: PackageManifestScan["dependencies"][number]): string {
+  return dep.resolvedVersion ?? dep.range;
+}
+
+/**
  * Builds a CycloneDX 1.5 SBOM from collected npm dependency inventory.
- * Versions are the declared ranges (not resolved versions) — resolution
- * requires a lockfile-aware inventory, tracked as a follow-up.
+ *
+ * When dependency entries carry a `resolvedVersion` (populated from a
+ * lockfile via {@link resolveLockfileVersions}), the resolved version is
+ * emitted instead of the declared range. Components are deduplicated by
+ * `name@version` so the same package resolved to the same version across
+ * multiple manifests appears only once.
  */
 export function buildCycloneDxSbom(
   scans: PackageManifestScan[],
@@ -51,18 +63,22 @@ export function buildCycloneDxSbom(
   const components = new Map<string, CycloneDxSbom["components"][number]>();
   for (const manifest of scans) {
     for (const dep of manifest.dependencies) {
-      const key = `${dep.name}@${dep.range}`;
+      const version = componentVersion(dep);
+      const key = `${dep.name}@${version}`;
       if (components.has(key)) continue;
       components.set(key, {
         type: "library",
         name: dep.name,
-        version: dep.range,
-        purl: npmPurl(dep.name, dep.range),
+        version,
+        purl: npmPurl(dep.name, version),
         scope: scopeFor(dep.dependencyType),
         properties: [
           { name: "forgeiq:ecosystem", value: dep.ecosystem },
           { name: "forgeiq:manifest", value: dep.manifestPath },
-          { name: "forgeiq:dependency-type", value: dep.dependencyType }
+          { name: "forgeiq:dependency-type", value: dep.dependencyType },
+          ...(dep.resolvedVersion
+            ? [{ name: "forgeiq:resolved-version", value: dep.resolvedVersion }]
+            : [])
         ]
       });
     }

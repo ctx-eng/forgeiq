@@ -12,6 +12,8 @@ import {
   eslintJsonAdapter,
   buildCycloneDxSbom,
   collectNpmDependencyInventory,
+  findResolvedVersion,
+  resolveLockfileVersions,
   JsonlSecurityFindingsStore,
   PostgresSecurityFindingsStore,
   renderSecuritySyncMarkdown,
@@ -517,6 +519,13 @@ async function run(options: CliOptions): Promise<void> {
       } else process.stdout.write(output);
       if (options.sbom) {
         const inventory = await collectNpmDependencyInventory(options.repo);
+        const resolutions = await resolveLockfileVersions(options.repo);
+        for (const manifest of inventory) {
+          for (const dep of manifest.dependencies) {
+            const resolved = findResolvedVersion(resolutions, dep.name);
+            if (resolved) dep.resolvedVersion = resolved;
+          }
+        }
         const sbom = buildCycloneDxSbom(inventory, { name: `${options.owner}/${options.repository}` });
         await writeFile(options.sbom, `${JSON.stringify(sbom, null, 2)}\n`, "utf8");
         process.stdout.write(`Wrote CycloneDX SBOM (${sbom.components.length} components) to ${options.sbom}\n`);

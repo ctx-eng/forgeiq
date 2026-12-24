@@ -53,7 +53,7 @@ Delivered so far:
 
 Remaining:
 
-- [ ] Lockfile-aware SBOM (resolved versions from pnpm/npm/yarn locks)
+- [x] Lockfile-aware SBOM (resolved versions from pnpm/npm/yarn locks)
 - [ ] Additional scanner adapters (Ruff, Clippy, go vet, Semgrep)
 - [ ] External malware/threat-intel feed providers (OSV malware records, registry advisories) — interface ready, feeds not integrated
 - [ ] Quality metrics trend reporting across syncs (history/delta, not just per-run summary)

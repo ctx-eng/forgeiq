@@ -49,6 +49,14 @@ export { buildCycloneDxSbom } from "./sbom.js";
 export type { CycloneDxSbom } from "./sbom.js";
 
 export {
+  resolveLockfileVersions,
+  findResolvedVersion,
+  type LockfileResolution,
+  type PackageManager,
+  LOCKFILE_PATHS
+} from "./lockfile.js";
+
+export {
   BlocklistMalwareProvider,
   collectNpmDependencyInventory
 } from "./malware.js";
