@@ -1,0 +1,9 @@
+{
+  "version": 3,
+  "framework": "nextjs",
+  "rootDirectory": ".",
+  "buildCommand": "pnpm --filter @forgeiq/web build",
+  "devCommand": "pnpm --filter @forgeiq/web dev",
+  "installCommand": "pnpm install --frozen-lockfile",
+  "outputDirectory": "apps/web/.next"
+}
