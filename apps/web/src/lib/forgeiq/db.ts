@@ -1,4 +1,4 @@
-import { Pool } from "pg";
+import { Pool, PoolClient } from "pg";
 import { getPostgresUrl, isDatabaseConfigured } from "./config";
 import { ForgeIQServiceError } from "./errors";
 
@@ -51,6 +51,28 @@ export function requirePool(): Pool {
     );
   }
   return pool;
+}
+
+/**
+ * Runs `fn` inside a single PostgreSQL transaction on a dedicated client.
+ * All business mutations and audit writes in `fn` share the transaction, so they
+ * commit or roll back together. The client is always released.
+ */
+export async function withTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {
+      // Swallow rollback failures; the original error is what matters.
+    });
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function checkDatabaseReachable(timeoutMs = 3_000): Promise<{ reachable: boolean; error?: string }> {

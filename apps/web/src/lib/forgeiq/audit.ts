@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Principal } from "./auth";
-import { asDatabaseError, requirePool } from "./db";
+import { asDatabaseError, requirePool, withTransaction } from "./db";
 
 export type AuditOutcome = "success" | "failure" | "denied";
 
@@ -10,6 +10,7 @@ export interface PlatformAuditEvent {
   at: string;
   actor: string;
   actorRole: string | null;
+  correlationId: string | null;
   action: string;
   resourceType: string;
   resourceId: string;
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS forgeiq_platform_audit (
   at TIMESTAMPTZ NOT NULL,
   actor TEXT NOT NULL,
   actor_role TEXT,
+  correlation_id TEXT,
   action TEXT NOT NULL,
   resource_type TEXT NOT NULL,
   resource_id TEXT NOT NULL,
@@ -65,11 +67,12 @@ CREATE TABLE IF NOT EXISTS forgeiq_platform_audit (
 );
 CREATE INDEX IF NOT EXISTS forgeiq_platform_audit_at_idx ON forgeiq_platform_audit (at DESC);
 CREATE INDEX IF NOT EXISTS forgeiq_platform_audit_repo_idx ON forgeiq_platform_audit (repository, at DESC);
+CREATE INDEX IF NOT EXISTS forgeiq_platform_audit_correlation_idx ON forgeiq_platform_audit (correlation_id) WHERE correlation_id IS NOT NULL;
 `;
 
 const ensuredPools = new WeakSet<object>();
 
-export async function ensureAuditSchema(pool: Pool): Promise<void> {
+export async function ensureAuditSchema(pool: Pool | PoolClient): Promise<void> {
   if (ensuredPools.has(pool)) return;
   await pool.query(AUDIT_DDL);
   ensuredPools.add(pool);
@@ -83,33 +86,36 @@ export interface RecordAuditInput {
   outcome: AuditOutcome;
   metadata?: Record<string, unknown>;
   principal: Principal | null;
+  correlationId?: string | null;
 }
 
 /** Smallest compatible backend audit abstraction: one append-only table for web-originated operations. */
-export async function recordAuditEvent(input: RecordAuditInput): Promise<PlatformAuditEvent> {
-  const pool = requirePool();
-  try {
-    await ensureAuditSchema(pool);
-    const event: PlatformAuditEvent = {
-      id: randomUUID(),
-      at: new Date().toISOString(),
-      actor: input.principal?.id ?? "anonymous",
-      actorRole: input.principal?.role ?? null,
-      action: input.action,
-      resourceType: input.resourceType,
-      resourceId: input.resourceId,
-      repository: input.repository ?? null,
-      outcome: input.outcome,
-      metadata: redactAuditValue(input.metadata ?? {}) as Record<string, unknown>,
-    };
-    await pool.query(
-      `INSERT INTO forgeiq_platform_audit (id, at, actor, actor_role, action, resource_type, resource_id, repository, outcome, metadata)
-       VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
+export async function recordAuditEvent(input: RecordAuditInput, client?: PoolClient): Promise<PlatformAuditEvent> {
+  const event: PlatformAuditEvent = {
+    id: randomUUID(),
+    at: new Date().toISOString(),
+    actor: input.principal?.id ?? "anonymous",
+    actorRole: input.principal?.role ?? null,
+    correlationId: input.correlationId ?? null,
+    action: input.action,
+    resourceType: input.resourceType,
+    resourceId: input.resourceId,
+    repository: input.repository ?? null,
+    outcome: input.outcome,
+    metadata: redactAuditValue(input.metadata ?? {}) as Record<string, unknown>,
+  };
+
+  const run = async (c: PoolClient) => {
+    await ensureAuditSchema(c);
+    await c.query(
+      `INSERT INTO forgeiq_platform_audit (id, at, actor, actor_role, correlation_id, action, resource_type, resource_id, repository, outcome, metadata)
+       VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
       [
         event.id,
         event.at,
         event.actor,
         event.actorRole,
+        event.correlationId,
         event.action,
         event.resourceType,
         event.resourceId,
@@ -119,6 +125,13 @@ export async function recordAuditEvent(input: RecordAuditInput): Promise<Platfor
       ]
     );
     return event;
+  };
+
+  try {
+    if (client) {
+      return await run(client);
+    }
+    return await withTransaction(requirePool(), run);
   } catch (error) {
     throw asDatabaseError(error);
   }
@@ -146,7 +159,7 @@ export async function listPlatformAuditEvents(options: {
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     const countResult = await pool.query<{ count: string }>(`SELECT count(*)::text AS count FROM forgeiq_platform_audit ${where}`, params);
     const rows = await pool.query(
-      `SELECT id, at, actor, actor_role, action, resource_type, resource_id, repository, outcome, metadata
+      `SELECT id, at, actor, actor_role, correlation_id, action, resource_type, resource_id, repository, outcome, metadata
        FROM forgeiq_platform_audit ${where}
        ORDER BY at DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -159,6 +172,7 @@ export async function listPlatformAuditEvents(options: {
         at: row.at instanceof Date ? row.at.toISOString() : String(row.at),
         actor: String(row.actor),
         actorRole: row.actor_role === null ? null : String(row.actor_role),
+        correlationId: row.correlation_id === null ? null : String(row.correlation_id),
         action: String(row.action),
         resourceType: String(row.resource_type),
         resourceId: String(row.resource_id),

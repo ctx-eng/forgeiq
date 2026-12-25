@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { ForgeIQServiceError, toErrorBody } from "./errors";
 
@@ -37,11 +37,13 @@ export function routeHandler(handler: (context: RequestContext) => Promise<Respo
     request.signal.addEventListener("abort", onAbort, { once: true });
     let status = 500;
     try {
-      if (!request.headers.get("x-forgeiq-bff") && request.method !== "GET" && request.method !== "HEAD") {
-        // Same-origin enforcement: the BFF only accepts browser calls from this app.
+      // Mutations require same-origin enforcement unless the caller is a trusted
+      // server-to-server client authenticated with a configured internal secret.
+      // A user-controlled header must never bypass this check.
+      if (request.method !== "GET" && request.method !== "HEAD" && !isTrustedInternal(request)) {
         const origin = request.headers.get("origin");
-        if (origin && new URL(origin).host !== url.host) {
-          throw new ForgeIQServiceError("FORBIDDEN", "Cross-origin requests are not permitted for this endpoint.");
+        if (!origin || !isSameOrigin(origin, url.host)) {
+          throw new ForgeIQServiceError("FORBIDDEN", "Same-origin or trusted internal authentication is required for this endpoint.");
         }
       }
       const response = await handler({ request, requestId, url, signal: controller.signal });
@@ -141,4 +143,45 @@ export function parseQuery<T>(url: URL, schema: z.ZodType<T>): T {
     });
   }
   return parsed.data;
+}
+
+/**
+ * Returns the configured internal server-to-server secret, if any. When unset,
+ * no caller is trusted as internal and all mutations must be same-origin.
+ */
+function internalSecret(): string | null {
+  return process.env.FORGEIQ_INTERNAL_SECRET ?? null;
+}
+
+/**
+ * Authenticates a trusted server-to-server caller with a configured secret
+ * using constant-time comparison. Presence of a header alone is never enough.
+ */
+function isTrustedInternal(request: Request): boolean {
+  const secret = internalSecret();
+  if (!secret) return false;
+  const authorization = request.headers.get("authorization") ?? "";
+  const prefix = "Bearer ";
+  if (!authorization.startsWith(prefix)) return false;
+  const provided = authorization.slice(prefix.length);
+  try {
+    const providedBytes = Buffer.from(provided, "utf8");
+    const secretBytes = Buffer.from(secret, "utf8");
+    if (providedBytes.length !== secretBytes.length) return false;
+    return timingSafeEqual(providedBytes, secretBytes);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when the `Origin` header value targets the same host (and port)
+ * as the request URL. Malformed origins are rejected.
+ */
+function isSameOrigin(origin: string, host: string): boolean {
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
 }
