@@ -6,12 +6,20 @@ import { authorizeAdmin } from "@/lib/forgeiq/auth";
 
 const ORIGINAL_DEV_ROLE = process.env.FORGEIQ_WEB_DEV_ROLE;
 const ORIGINAL_POSTGRES_URL = process.env.FORGEIQ_POSTGRES_URL;
+const ORIGINAL_DATABASE_URL = process.env.DATABASE_URL;
+
+function clearDatabaseEnv(): void {
+  delete process.env.FORGEIQ_POSTGRES_URL;
+  delete process.env.DATABASE_URL;
+}
 
 afterEach(() => {
   if (ORIGINAL_DEV_ROLE === undefined) delete process.env.FORGEIQ_WEB_DEV_ROLE;
   else process.env.FORGEIQ_WEB_DEV_ROLE = ORIGINAL_DEV_ROLE;
   if (ORIGINAL_POSTGRES_URL === undefined) delete process.env.FORGEIQ_POSTGRES_URL;
   else process.env.FORGEIQ_POSTGRES_URL = ORIGINAL_POSTGRES_URL;
+  if (ORIGINAL_DATABASE_URL === undefined) delete process.env.DATABASE_URL;
+  else process.env.DATABASE_URL = ORIGINAL_DATABASE_URL;
 });
 
 describe("GET /api/health", () => {
@@ -33,6 +41,7 @@ describe("GET /api/forgeiq/status authorization", () => {
   });
 
   it("allows administrator roles and returns sanitized status", async () => {
+    clearDatabaseEnv();
     process.env.FORGEIQ_WEB_DEV_ROLE = "admin";
     const response = await statusGet(new Request("http://localhost/api/forgeiq/status"));
     expect(response.status).toBe(200);
@@ -56,9 +65,10 @@ describe("GET /api/forgeiq/status authorization", () => {
 
 describe("getPlatformStatus sanitization", () => {
   it("reports a generic database error instead of the raw driver message", async () => {
-    process.env.FORGEIQ_POSTGRES_URL = "postgresql://forgeiq:forgeiq@localhost:5432/forgeiq_test";
-    // No database is running in this environment; the reachability check must
-    // not leak the raw connection error.
+    // Configured but pointing at a dead port: reachable=false deterministically
+    // without relying on whether a database happens to be running in CI.
+    process.env.FORGEIQ_POSTGRES_URL =
+      "postgresql://forgeiq:forgeiq@127.0.0.1:1/forgeiq_test?connect_timeout=1";
     const status = await getPlatformStatus();
     expect(status.database.configured).toBe(true);
     expect(status.database.reachable).toBe(false);
