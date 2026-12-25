@@ -12,6 +12,8 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "verify": "pnpm typecheck && pnpm test && pnpm build",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "analyze": "pnpm --filter @forgeiq/cli start -- analyze",
     "scan": "pnpm --filter @forgeiq/cli start -- scan",
     "github-pr": "pnpm --filter @forgeiq/cli start -- github-pr",
@@ -22,7 +24,11 @@
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
+    "@typescript-eslint/eslint-plugin": "^8.77.0",
+    "@typescript-eslint/parser": "^8.77.0",
+    "eslint": "^10.17.0",
     "turbo": "^2.11.0",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.77.0"
   }
 }
