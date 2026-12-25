@@ -1,5 +1,12 @@
 # ForgeIQ web API layer
 
+> **Server integration layer (Phase 2, in progress):** `apps/web/src/lib/forgeiq/`
+> now provides the server-side ForgeIQ service layer and `/api/forgeiq/*` BFF
+> routes backed by the real PostgreSQL stores (security findings, remediation
+> jobs, review queue, audit, live dashboard metrics). The `/app/operations`
+> screen is fully live; remaining screens still consume the demo provider below
+> until they are migrated to the live layer. See `../forgeiq/README.md`.
+
 The dashboard talks to the ForgeIQ backend **only** through the `ForgeIQApi`
 interface in `client.ts`. Today the only implementation is the demo provider
 (`demo/client.ts`), which serves deterministic fixtures built from the existing
