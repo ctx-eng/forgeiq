@@ -120,3 +120,18 @@ export async function tryAuthorizeRead(request: Request, permission: Permission)
     throw error;
   }
 }
+
+/**
+ * Authorizes an administrator-only operation. Authenticates the caller, then
+ * requires the `owner` or `admin` role. Fails closed when no production
+ * identity provider is configured.
+ */
+export async function authorizeAdmin(request: Request): Promise<Principal> {
+  const principal = await authorize(request, "dashboard:read");
+  if (principal.role !== "owner" && principal.role !== "admin") {
+    throw new ForgeIQServiceError("FORBIDDEN", "Administrator authorization is required.", {
+      details: { role: principal.role }
+    });
+  }
+  return principal;
+}

@@ -1,11 +1,11 @@
 export { ForgeIQServiceError, isForgeIQServiceError } from "./errors";
 export type { ForgeIQErrorCode } from "./errors";
 export { getPlatformConfig, isDatabaseConfigured } from "./config";
-export { authorize, hasPermission, permissionsForRole, resolvePrincipal, tryAuthorizeRead } from "./auth";
+export { authorize, authorizeAdmin, hasPermission, permissionsForRole, resolvePrincipal, tryAuthorizeRead } from "./auth";
 export type { Permission, PlatformRole, Principal } from "./auth";
 export { recordAuditEvent, listPlatformAuditEvents, redactAuditValue } from "./audit";
 export type { PlatformAuditEvent } from "./audit";
-export { getPlatformStatus, getLiveDashboard } from "./services/dashboard";
+export { getPlatformStatus, getLiveDashboard, countTrackedRepositories } from "./services/dashboard";
 export type { LiveDashboard, LiveMetric, PlatformStatus } from "./services/dashboard";
 export {
   dismissSecurityFinding,

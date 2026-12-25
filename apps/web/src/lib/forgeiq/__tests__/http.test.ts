@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ForgeIQServiceError } from "../errors";
 import { jsonSuccess, parseJsonBody, parsePagination, routeHandler } from "../http";
@@ -8,7 +8,12 @@ describe("routeHandler error envelope", () => {
     const handler = routeHandler(async () => {
       throw new ForgeIQServiceError("FORBIDDEN", "Role 'read-only' is not permitted to perform 'queue:replay'.");
     });
-    const response = await handler(new Request("http://localhost/api/forgeiq/operations/queue/1/replay", { method: "POST" }));
+    const response = await handler(
+      new Request("http://localhost/api/forgeiq/operations/queue/1/replay", {
+        method: "POST",
+        headers: { origin: "http://localhost" }
+      })
+    );
     expect(response.status).toBe(403);
     const body = await response.json();
     expect(body.error.code).toBe("FORBIDDEN");
@@ -94,8 +99,82 @@ describe("parseJsonBody", () => {
     const request = new Request("http://localhost/x", {
       method: "POST",
       headers: { "content-type": "application/json; charset=utf-8" },
-      body: JSON.stringify({ confirm: true }),
+      body: JSON.stringify({ confirm: true })
     });
     await expect(parseJsonBody(request, schema)).resolves.toEqual({ confirm: true });
+  });
+});
+
+describe("routeHandler origin and internal trust", () => {
+  const ORIGINAL_INTERNAL_SECRET = process.env.FORGEIQ_INTERNAL_SECRET;
+  afterEach(() => {
+    if (ORIGINAL_INTERNAL_SECRET === undefined) delete process.env.FORGEIQ_INTERNAL_SECRET;
+    else process.env.FORGEIQ_INTERNAL_SECRET = ORIGINAL_INTERNAL_SECRET;
+  });
+
+  const mutationHandler = routeHandler(async () => jsonSuccess({ ok: true }, {}));
+
+  it("allows same-origin mutations", async () => {
+    const response = await mutationHandler(
+      new Request("http://localhost/api/forgeiq/operations/queue/1/replay", {
+        method: "POST",
+        headers: { origin: "http://localhost" }
+      })
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it("rejects cross-origin mutations", async () => {
+    const response = await mutationHandler(
+      new Request("http://localhost/api/forgeiq/operations/queue/1/replay", {
+        method: "POST",
+        headers: { origin: "https://evil.example" }
+      })
+    );
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("FORBIDDEN");
+  });
+
+  it("rejects mutations with a missing Origin header", async () => {
+    const response = await mutationHandler(
+      new Request("http://localhost/api/forgeiq/operations/queue/1/replay", { method: "POST" })
+    );
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("FORBIDDEN");
+  });
+
+  it("rejects forged internal headers that rely on presence alone", async () => {
+    delete process.env.FORGEIQ_INTERNAL_SECRET;
+    const response = await mutationHandler(
+      new Request("http://localhost/api/forgeiq/operations/queue/1/replay", {
+        method: "POST",
+        headers: { origin: "https://evil.example", "x-forgeiq-bff": "1" }
+      })
+    );
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("FORBIDDEN");
+  });
+
+  it("rejects invalid internal authentication", async () => {
+    process.env.FORGEIQ_INTERNAL_SECRET = "correct-secret";
+    const response = await mutationHandler(
+      new Request("http://localhost/api/forgeiq/operations/queue/1/replay", {
+        method: "POST",
+        headers: { origin: "https://evil.example", authorization: "Bearer wrong-secret" }
+      })
+    );
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("FORBIDDEN");
+  });
+
+  it("allows trusted internal authentication even cross-origin", async () => {
+    process.env.FORGEIQ_INTERNAL_SECRET = "correct-secret";
+    const response = await mutationHandler(
+      new Request("https://internal-forgeiq/api/forgeiq/operations/queue/1/replay", {
+        method: "POST",
+        headers: { origin: "https://internal-forgeiq", authorization: "Bearer correct-secret" }
+      })
+    );
+    expect(response.status).toBe(200);
   });
 });

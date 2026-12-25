@@ -42,7 +42,8 @@ export async function getPlatformStatus(): Promise<PlatformStatus> {
     database: {
       configured: config.databaseConfigured,
       reachable: health.reachable,
-      ...(health.error ? { error: health.error } : {}),
+      // Never leak raw database error messages or connection details to clients.
+      ...(!health.reachable ? { error: "database unreachable" } : {}),
     },
     auth: {
       mode: config.authMode,
@@ -83,30 +84,27 @@ export async function getLiveDashboard(): Promise<LiveDashboard> {
   try {
     const [security, queue] = await Promise.all([getSecurityOverview(), getQueueOverview()]);
     const counts = await pool.query<{
-      repositories: string;
       remediation_pending: string;
       remediation_states: { state: string; count: number }[] | null;
     }>(
       `SELECT
-         (SELECT count(*)::text FROM (
-            SELECT repository FROM security_findings
-            UNION
-            SELECT repository FROM remediation_jobs
-          ) AS repos) AS repositories,
          (SELECT count(*)::text FROM remediation_jobs WHERE state IN ('planned','patch-generated','validating','validated','approved')) AS remediation_pending,
          (SELECT json_agg(json_build_object('state', state, 'count', total) ORDER BY state)
             FROM (SELECT state, count(*)::int AS total FROM remediation_jobs GROUP BY state) AS grouped) AS remediation_states`
     );
     const row = counts.rows[0];
-    const audit = await listPlatformAuditEvents({ limit: 8, offset: 0 });
+    const [trackedRepositories, audit] = await Promise.all([
+      countTrackedRepositories(pool),
+      listPlatformAuditEvents({ limit: 8, offset: 0 })
+    ]);
 
     const metrics: LiveMetric[] = [
       {
         id: "repositories",
-        label: "Connected Repositories",
-        value: Number(row?.repositories ?? 0),
+        label: "Tracked Repositories",
+        value: trackedRepositories,
         availability: "live",
-        hint: "Distinct repositories seen in the security findings, remediation jobs, or review queue",
+        hint: "Distinct repositories observed in security findings or remediation jobs (not GitHub installations).",
         href: "/app/security/findings",
       },
       unavailableMetric(
@@ -176,6 +174,23 @@ export async function getLiveDashboard(): Promise<LiveDashboard> {
     if (error instanceof ForgeIQServiceError) throw error;
     throw asDatabaseError(error);
   }
+}
+
+/**
+ * Counts distinct repositories actually observed in ForgeIQ data (security
+ * findings or remediation jobs). There is no canonical GitHub installations
+ * table in the engine, so this intentionally does not report "connected
+ * repositories" — it reports repositories with observed activity.
+ */
+export async function countTrackedRepositories(pool: import("pg").Pool): Promise<number> {
+  const result = await pool.query<{ count: string }>(
+    `SELECT count(*)::text AS count FROM (
+       SELECT repository FROM security_findings
+       UNION
+       SELECT repository FROM remediation_jobs
+     ) AS tracked`
+  );
+  return Number(result.rows[0]?.count ?? 0);
 }
 
 async function countOpenBySeverity(pool: import("pg").Pool, severity: string): Promise<number> {

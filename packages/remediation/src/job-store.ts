@@ -1,8 +1,14 @@
-import type { RemediationJob } from "./types.js";
+import type { RemediationJob, RemediationState } from "./types.js";
 
 export interface RemediationJobStore {
   /** Inserts or replaces the job record keyed by job id. */
   save(job: RemediationJob): Promise<void>;
+  /**
+   * Atomically replaces the job only when its current state matches
+   * `expectedState`. Returns true when the replacement was applied; false when
+   * the job's state has already changed (concurrent modification).
+   */
+  saveIfState(id: string, expectedState: RemediationState, job: RemediationJob): Promise<boolean>;
   get(id: string): Promise<RemediationJob | null>;
   findByFinding(fingerprint: string): Promise<RemediationJob | null>;
   listByRepository(repository: string): Promise<RemediationJob[]>;
@@ -18,6 +24,13 @@ export class InMemoryRemediationJobStore implements RemediationJobStore {
 
   async save(job: RemediationJob): Promise<void> {
     this.jobs.set(job.id, structuredClone(job));
+  }
+
+  async saveIfState(id: string, expectedState: RemediationState, job: RemediationJob): Promise<boolean> {
+    const current = this.jobs.get(id);
+    if (!current || current.state !== expectedState) return false;
+    this.jobs.set(id, structuredClone(job));
+    return true;
   }
 
   async get(id: string): Promise<RemediationJob | null> {
@@ -88,6 +101,15 @@ export class JsonlRemediationJobStore implements RemediationJobStore {
     await this.persist(map);
   }
 
+  async saveIfState(id: string, expectedState: RemediationState, job: RemediationJob): Promise<boolean> {
+    const map = await this.load();
+    const current = map.get(id);
+    if (!current || current.state !== expectedState) return false;
+    map.set(id, job);
+    await this.persist(map);
+    return true;
+  }
+
   async get(id: string): Promise<RemediationJob | null> {
     return (await this.load()).get(id) ?? null;
   }
@@ -153,6 +175,16 @@ export class PostgresRemediationJobStore implements RemediationJobStore {
          updated_at = now()`,
       [job.id, job.repository, job.findingFingerprint, job.state, JSON.stringify(job)]
     );
+  }
+
+  async saveIfState(id: string, expectedState: RemediationState, job: RemediationJob): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE remediation_jobs
+        SET state = $1, job = $2::jsonb, updated_at = now()
+        WHERE id = $3 AND state = $4`,
+      [job.state, JSON.stringify(job), id, expectedState]
+    );
+    return (result.rowCount ?? 0) > 0;
   }
 
   async get(id: string): Promise<RemediationJob | null> {
